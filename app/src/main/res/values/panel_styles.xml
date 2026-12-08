@@ -6,22 +6,4 @@
         <item name="android:gravity">start|center_vertical</item>
         <item name="android:paddingHorizontal">8dp</item>
     </style>
-    <style name="BrowserSettingToggle">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">48dp</item>
-        <item name="android:paddingHorizontal">8dp</item>
-        <item name="android:paddingVertical">8dp</item>
-        <item name="android:switchPadding">12dp</item>
-    </style>
-    <style name="BrowserPanelHeading">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">16dp</item>
-        <item name="android:paddingHorizontal">8dp</item>
-        <item name="android:paddingBottom">4dp</item>
-        <item name="android:textAppearance">?android:attr/textAppearanceMedium</item>
-        <item name="android:textStyle">bold</item>
-        <item name="android:accessibilityHeading">true</item>
-    </style>
 </resources>

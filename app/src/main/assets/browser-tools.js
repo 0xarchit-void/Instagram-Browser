@@ -74,43 +74,8 @@
             ? selection.toString().trim().slice(0, 8000) : '';
     }
 
-    let shortcuts;
-    function keydown(event) {
-        if (!event.isTrusted || event.repeat || event.isComposing || !event.ctrlKey || event.altKey || event.metaKey ||
-            page.settings.suspended || modal() || event.target?.closest?.(editor) || document.activeElement?.closest(editor)) return;
-        const key = event.key.toLowerCase();
-        let action;
-        if (!event.shiftKey && key === 'f') action = 'find';
-        if (event.shiftKey && key === 's' && page.settings.shortcut_save) action = 'save';
-        if (event.shiftKey && key === 'p' && page.settings.shortcut_play) action = 'play';
-        if (page.settings.shortcut_zoom && ['+', '=', 'add'].includes(key)) action = 'zoom-in';
-        if (page.settings.shortcut_zoom && ['-', 'subtract'].includes(key)) action = 'zoom-out';
-        if (!action || event.defaultPrevented ||
-            (action === 'play' && !page.player?.toggle())) return;
-        event.preventDefault();
-        if (action !== 'play' && page.generation !== undefined) {
-            window.igBrowserSignals?.postMessage(JSON.stringify({
-                kind: 'shortcut', action, href: location.href, generation: page.generation
-            }));
-        }
-    }
-
-    page.onChange(settings => {
-        if (settings.page_signals && !shortcuts) {
-            shortcuts = new AbortController();
-            document.addEventListener('keydown', keydown, {signal: shortcuts.signal});
-        } else if (!settings.page_signals && shortcuts) {
-            shortcuts.abort();
-            shortcuts = undefined;
-        }
-    });
-    page.onStop(() => shortcuts?.abort());
     page.tools = {
         canRefresh,
-        allowsShortcut() {
-            return !page.settings.suspended && !document.hidden && !modal() &&
-                !document.activeElement?.closest(editor) && window.getSelection()?.type !== 'Range';
-        },
         visiblePermalink,
         selectionText,
         anchorAt(x, y, width, height) {

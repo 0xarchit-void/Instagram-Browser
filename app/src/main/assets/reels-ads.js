@@ -246,6 +246,9 @@
             releaseTimer = setTimeout(() => schedule(), 280);
         }, {...capture, passive: true});
     }
+    document.addEventListener('scrollend', event => {
+        if (onPager() && layout.scrollport && event.target === layout.scrollport) schedule(270);
+    }, capture);
 
     function reset() {
         for (const video of marked.keys()) clearMark(video);

@@ -933,15 +933,10 @@
         return true;
     }
 
-    function onMenuGesture(event) {
-        if (generation === undefined || !event.isTrusted || !(event.target instanceof Element)) return;
-        if (event.type === 'pointerdown' && (event.button !== 0 || !event.isPrimary)) return;
-        if (event.type === 'keydown' && (event.repeat || (event.key !== 'Enter' && event.key !== ' '))) return;
-        const control = event.target.closest(controls);
-        if (!control) return;
+    function watchOptions(control, followsPress = false) {
+        if (generation === undefined || !control || !moreLabels.has(optionLabel(control))) return;
         const now = performance.now();
-        if (event.type === 'click' && now - lastPress < 750 && lastControl?.deref() === control) return;
-        if (!moreLabels.has(optionLabel(control))) return;
+        if (followsPress && now - lastPress < 750 && lastControl?.deref() === control) return;
         lastControl = new WeakRef(control);
         lastPress = now;
         const token = ++attempt;
@@ -974,6 +969,12 @@
         }
         menuFrame = requestAnimationFrame(checkMenu);
     }
+
+    function onMenuGesture(event) {
+        if (!event.isTrusted || !(event.target instanceof Element)) return;
+        if (event.type === 'pointerdown' && (event.button !== 0 || !event.isPrimary)) return;
+        watchOptions(event.target.closest(controls), event.type === 'click');
+    }
     const options = {capture: true, signal: lifetime.signal};
     document.addEventListener('contextmenu', event => {
         if (!event.isTrusted || !directRoute() || !(event.target instanceof Element)) return;
@@ -985,7 +986,6 @@
         bridge.postMessage(JSON.stringify(stage(proposed)));
     }, options);
     document.addEventListener('pointerdown', onMenuGesture, {...options, passive: true});
-    document.addEventListener('keydown', onMenuGesture, options);
     document.addEventListener('click', onMenuGesture, options);
     function cancelPending() {
         attempt++;
@@ -1002,6 +1002,7 @@
         inspectVisible,
         inspectAt,
         photoMusic,
+        watchOptions,
         verify,
         stop() {
             cancelPending();

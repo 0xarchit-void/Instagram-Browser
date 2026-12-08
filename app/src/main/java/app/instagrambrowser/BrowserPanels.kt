@@ -19,7 +19,8 @@ internal class BrowserPanels(
         body: View,
         onBack: () -> Unit,
         onDetach: (() -> Unit)? = null,
-        onShown: (() -> Unit)? = null
+        onShown: (() -> Unit)? = null,
+        backLabel: Int = R.string.done
     ) {
         val wasOpen = isOpen
         this.onDetach?.invoke()
@@ -29,15 +30,16 @@ internal class BrowserPanels(
         val root = LayoutInflater.from(container.context).inflate(R.layout.browser_panel, container, false)
         root.accessibilityPaneTitle = container.resources.getString(title)
         root.findViewById<TextView>(R.id.panel_title).setText(title)
-        val done = root.findViewById<View>(R.id.panel_done)
+        val done = root.findViewById<TextView>(R.id.panel_done)
+        done.setText(backLabel)
         done.setOnClickListener { back() }
         root.findViewById<FrameLayout>(R.id.panel_body).addView(body, FrameLayout.LayoutParams(-1, -1))
         container.addView(root)
         container.visibility = View.VISIBLE
         if (!wasOpen) onVisibilityChanged(true)
         root.doOnPreDraw {
-            if (onShown != null) onShown()
-            else if (!root.isInTouchMode) done.requestFocus()
+            onShown?.invoke()
+            if (!root.isInTouchMode && !root.hasFocus()) done.requestFocus()
         }
     }
 

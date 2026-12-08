@@ -37,6 +37,7 @@
             page.player?.suspend(value);
             page.details?.suspend(value);
             page.extras?.suspend(value);
+            page.gestures?.suspend(value);
         },
         configure(value, nextGeneration, expectedUrl) {
             if (!active || expectedUrl !== location.href) return;

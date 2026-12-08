@@ -17,7 +17,6 @@ import android.os.PersistableBundle
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -82,7 +81,7 @@ class MainActivity : ComponentActivity() {
     }
     private lateinit var fullscreenHost: FrameLayout
     private lateinit var panels: BrowserPanels
-    private lateinit var settingsButton: View
+    private lateinit var settingsButton: FloatingSettingsButton
     private lateinit var recovery: View
     private lateinit var focusLock: View
     private lateinit var focusHome: Button
@@ -153,6 +152,11 @@ class MainActivity : ComponentActivity() {
             if (!open && !settingsButton.isInTouchMode) settingsButton.requestFocus()
         }
         settingsButton.setOnClickListener { showSettings() }
+        settingsButton.onPositionChanged = { applyPreferences(preferences.with(TextSetting.CONTROL_POSITION, it)) }
+        settingsButton.setOnLongClickListener {
+            chooseSettingsButtonPosition()
+            true
+        }
         focusHome.setOnClickListener { leaveFocusPage() }
         focusExtend.setOnClickListener { usage.extend() }
         findViewById<View>(R.id.retry).setOnClickListener { browser.refresh() }
@@ -165,7 +169,7 @@ class MainActivity : ComponentActivity() {
         browser = BrowserSession(
             browserHost, chrome::clientFor, ::openExternalLink, ::showRecovery, ::updateLoading,
             ::updateControls, ::resetChrome, ::offerDownload, ::rememberPlayback, usage::recordReel,
-            ::rememberReelAutoScroll, ::runShortcut, ::showContextActions
+            ::rememberReelAutoScroll, ::showContextActions
         )
         refreshLayout.canStart = browser::refreshTarget
         refreshLayout.setOnChildScrollUpCallback { _, _ -> browser.canScrollUp() }
@@ -259,6 +263,7 @@ class MainActivity : ComponentActivity() {
         val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         val keyboard = insets.getInsets(WindowInsets.Type.ime())
         content.updatePadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
+        settingsButton.reposition()
         val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
         fullscreenHost.updatePadding(cutout.left, cutout.top, cutout.right, cutout.bottom)
         val imeVisible = insets.isVisible(WindowInsets.Type.ime())
@@ -462,39 +467,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showSettings() {
-        val settings = SettingsPanel(this, preferences, ::handleSettingsAction, usage.summary())
+        val settings = SettingsPanel(this, preferences, ::handleSettingsAction, {
+            settingsPanel?.let(::showSettings)
+        }, usage.summary())
         settingsPanel = settings
-        showSettings(settings, returning = false)
+        showSettings(settings)
     }
 
-    private fun showSettings(settings: SettingsPanel, returning: Boolean) {
+    private fun showSettings(settings: SettingsPanel) {
         settings.updateAvailability(
-            canSave = !preferences[Option.ORIGINAL] && browser.trustedPage != null,
+            canSave = browser.trustedPage != null,
             canClearCache = browser.canClearCache,
             canClearData = browser.canClearBrowserData
         )
         panels.show(
-            R.string.settings,
+            settings.title,
             settings.view,
-            onBack = { closePanel() },
-            onShown = if (returning) settings::restoreFromDownloads else null
+            onBack = { if (settings.section == null) closePanel() else settings.open(null) },
+            onShown = settings::restoreScroll,
+            backLabel = if (settings.section == null) R.string.done else R.string.back
         )
     }
 
     private fun handleSettingsAction(action: SettingsPanel.Action) {
         when (action) {
             SettingsPanel.Action.TOOLS -> {
-                closePanel()
                 showTools()
             }
             SettingsPanel.Action.BACKUP -> {
                 closePanel()
                 showBackupOptions()
             }
-            SettingsPanel.Action.ABOUT -> {
-                closePanel()
-                showAbout()
-            }
+            SettingsPanel.Action.ABOUT -> showAbout()
             SettingsPanel.Action.DOWNLOADS -> showDownloads()
             SettingsPanel.Action.SAVE_MEDIA -> {
                 closePanel()
@@ -542,8 +546,10 @@ class MainActivity : ComponentActivity() {
         val previous = preferences
         preferences = changed
         browser.preferencesChanged(changed)
-        if (previous[TextSetting.APPEARANCE] != changed[TextSetting.APPEARANCE] ||
-            previous[TextSetting.CONTROL_POSITION] != changed[TextSetting.CONTROL_POSITION]) applyAppearance()
+        if (previous[TextSetting.APPEARANCE] != changed[TextSetting.APPEARANCE]) applyAppearance()
+        if (previous[TextSetting.CONTROL_POSITION] != changed[TextSetting.CONTROL_POSITION]) {
+            settingsButton.setPlacement(changed[TextSetting.CONTROL_POSITION])
+        }
         updateControls()
         scope.launch {
             try {
@@ -558,7 +564,8 @@ class MainActivity : ComponentActivity() {
         val uri = browser.trustedPage
         val route = uri?.pathSegments?.firstOrNull()
         val pageAvailable = uri != null && !usage.locked
-        val pageTools = pageAvailable && !preferences[Option.ORIGINAL]
+        val currentSettings = settingsPanel?.draft ?: preferences
+        val pageTools = pageAvailable && !currentSettings[Option.ORIGINAL]
         val shareable = uri?.let(InstagramLinks::cleanShareable) != null ||
             pageTools && route in setOf(null, "reels", "explore")
         val tools = BrowserToolsPanel(this)
@@ -572,7 +579,7 @@ class MainActivity : ComponentActivity() {
         }
         tools.action(R.string.bookmarks) { showBookmarks() }
         tools.action(R.string.page_details, pageTools) { closePanel(); showPageDetails() }
-        if (pageTools && preferences[Option.PHOTO_AUDIO] && route !in setOf("direct", "accounts", "stories")) {
+        if (pageTools && currentSettings[Option.PHOTO_AUDIO] && route !in setOf("direct", "accounts", "stories")) {
             tools.action(R.string.photo_audio) {
                 closePanel()
                 browser.evaluateOnPage("window.__igBrowserPage?.extras?.offerPhotoAudio()") {
@@ -591,10 +598,11 @@ class MainActivity : ComponentActivity() {
                 toast("No eligible video is visible.")
             }
         }
-        panels.show(R.string.browser_tools, tools.view, onBack = ::closePanelWithoutRefresh)
+        val settings = settingsPanel
+        panels.show(R.string.browser_tools, tools.view,
+            onBack = { if (settings == null) closePanel() else showSettings(settings) },
+            backLabel = R.string.back)
     }
-
-    private fun closePanelWithoutRefresh() = closePanel()
 
     private fun showFind() {
         if (!browser.canFind || usage.locked || fullscreenCallback != null || resetting) return
@@ -622,34 +630,6 @@ class MainActivity : ComponentActivity() {
         findHost.visibility = View.GONE
         if (restoreFocus && !panels.isOpen && !usage.locked) browser.focusPage()
         updateControls()
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.isCtrlPressed && event.isShiftPressed && !event.isAltPressed && !event.isMetaPressed &&
-            event.keyCode == KeyEvent.KEYCODE_L && preferences.modifies(Option.SHORTCUT_LINK) && !keyboardVisible &&
-            find == null && !panels.isOpen && !usage.locked && fullscreenCallback == null && browser.hasPageFocus()) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                browser.evaluateOnPage("window.__igBrowserPage?.tools?.allowsShortcut() === true") { result ->
-                    if (result == "true" && resumed && !panels.isOpen && hasWindowFocus()) useCleanLink(share = false)
-                }
-            }
-            return true
-        }
-        if (find != null && event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_F && !event.isAltPressed) {
-            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) find?.focusInput()
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    private fun runShortcut(action: String) {
-        if (!resumed || panels.isOpen || usage.locked || resetting || fullscreenCallback != null || keyboardVisible) return
-        when (action) {
-            "find" -> showFind()
-            "save" -> if (preferences[Option.SHORTCUT_SAVE]) browser.inspectVisibleMedia()
-            "zoom-in" -> if (preferences[Option.SHORTCUT_ZOOM]) browser.zoom(1.25f)
-            "zoom-out" -> if (preferences[Option.SHORTCUT_ZOOM]) browser.zoom(.8f)
-        }
     }
 
     private fun showZoom() {
@@ -758,7 +738,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showBookmarks() {
-        panels.show(R.string.bookmarks, bookmarks.listView(this, ::showBookmarkActions), onBack = ::showTools)
+        panels.show(R.string.bookmarks, bookmarks.listView(this, ::showBookmarkActions),
+            onBack = ::showTools, backLabel = R.string.back)
     }
 
     private fun showBookmarkActions(bookmark: BrowserBookmark) {
@@ -879,16 +860,19 @@ class MainActivity : ComponentActivity() {
         root.setBackgroundColor(background)
         focusLock.setBackgroundColor(background)
         findViewById<View>(R.id.panel).setBackgroundColor(background)
-        val position = preferences[TextSetting.CONTROL_POSITION]
-        val low = position.startsWith("low_")
-        val end = position.endsWith("end")
-        val parameters = settingsButton.layoutParams as FrameLayout.LayoutParams
-        val density = resources.displayMetrics.density
-        parameters.gravity = Gravity.BOTTOM or if (end) Gravity.END else Gravity.START
-        parameters.marginEnd = if (end) (4 * density).toInt() else 0
-        parameters.marginStart = if (end) 0 else (4 * density).toInt()
-        parameters.bottomMargin = ((if (low) 54 else 64) * density).toInt()
-        settingsButton.layoutParams = parameters
+        settingsButton.setPlacement(preferences[TextSetting.CONTROL_POSITION])
+    }
+
+    private fun chooseSettingsButtonPosition() {
+        val positions = SettingsPanel.floatingPositions
+        AlertDialog.Builder(this).setTitle(R.string.settings_choose_position)
+            .setSingleChoiceItems(positions.map { it.second }.toTypedArray(),
+                positions.indexOfFirst { it.first == preferences[TextSetting.CONTROL_POSITION] }) { dialog, which ->
+                applyPreferences(preferences.with(TextSetting.CONTROL_POSITION, positions[which].first))
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun openInBrowser(link: Uri) {
@@ -1103,8 +1087,9 @@ class MainActivity : ComponentActivity() {
         panels.show(
             R.string.downloads,
             screen.view,
-            onBack = { showSettings(settings, returning = true) },
-            onDetach = screen::stop
+            onBack = { showSettings(settings) },
+            onDetach = screen::stop,
+            backLabel = R.string.back
         )
         screen.start()
     }

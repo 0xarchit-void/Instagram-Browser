@@ -14,6 +14,7 @@
     let touch;
     let restoreTimer;
     let lastMove = -Infinity;
+    let lastScroll = -Infinity;
     let direction = 1;
     const motion = () => window.__igBrowserReelMotion;
 
@@ -25,6 +26,21 @@
         for (const item of overlays) if (!item.isConnected) overlays.delete(item);
         overlays.add(layer);
         layer.setAttribute(overlay, '');
+    }
+
+    function positionOf(card) {
+        if (!scrollport || card?.parentElement !== scrollport) return NaN;
+        return scrollport.scrollTop + card.getBoundingClientRect().top - scrollport.getBoundingClientRect().top;
+    }
+
+    function currentCard() {
+        if (!scrollport?.isConnected) return null;
+        const bounds = scrollport.getBoundingClientRect();
+        for (let node = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+            node && node !== scrollport; node = node.parentElement) {
+            if (node.parentElement === scrollport) return isCurrent(node) ? node : null;
+        }
+        return null;
     }
 
     function fitReels(video) {
@@ -39,17 +55,23 @@
             const layout = getComputedStyle(parent);
             if (layout.position !== 'fixed' || !['scroll', 'auto'].includes(layout.overflowY)) continue;
             const frame = card.firstElementChild?.firstElementChild?.firstElementChild;
-            if (!frame?.contains(video)) return;
+            if (!frame?.contains(video)) continue;
             const fitted = parent.getBoundingClientRect();
             const oversized = frame.getBoundingClientRect();
             const alreadyFits = Math.abs(oversized.height - fitted.height) <= 3;
             const usesWindowHeight = oversized.height - fitted.height >= 12 && Math.abs(oversized.height - innerHeight) <= 3;
-            if (fitted.height < innerHeight * .7 || (!alreadyFits && !usesWindowHeight)) return;
+            if (fitted.height < innerHeight * .7 || (!alreadyFits && !usesWindowHeight)) continue;
+            scrollport?.removeEventListener('scroll', onScroll);
             scrollport = parent;
             scrollport.setAttribute(marker, '');
+            scrollport.addEventListener('scroll', onScroll, {passive: true, signal: page.signal});
             for (const player of scrollport.getElementsByTagName('video')) tagOverlay(player);
             return;
         }
+    }
+
+    function onScroll() {
+        lastScroll = performance.now();
     }
 
     function restoreOverlays() {
@@ -104,17 +126,19 @@
         restoreOverlays();
         for (const layer of overlays) layer.removeAttribute(overlay);
         overlays.clear();
+        scrollport?.removeEventListener('scroll', onScroll);
         scrollport?.removeAttribute(marker);
         scrollport = undefined;
         direction = 1;
-        lastMove = -Infinity;
+        lastMove = lastScroll = -Infinity;
     }
 
     function update() {
         if (navigation.isReels()) fitReels(document.querySelector('main video,[role="main"] video'));
     }
 
-    const settled = () => !touch && !document.hidden && !page.settings.suspended && performance.now() - lastMove >= 260;
+    const settled = () => !touch && !document.hidden && !page.settings.suspended &&
+        performance.now() - Math.max(lastMove, lastScroll) >= 260;
     function cardFor(video) {
         if (!(video instanceof HTMLVideoElement) || !navigation.isReelPager() ||
             !scrollport?.isConnected || !scrollport.contains(video)) return null;
@@ -131,24 +155,47 @@
         return bounds.top <= center && bounds.bottom > center;
     }
 
+    function nextCard(card) {
+        if (!scrollport?.isConnected || card?.parentElement !== scrollport) return null;
+        const from = card.getBoundingClientRect();
+        // Adjacent slots can contain a photo carousel or a video Instagram hasn't mounted yet.
+        for (let next = card.nextElementSibling, i = 0; next && i < 4; next = next.nextElementSibling, i++) {
+            const bounds = next.getBoundingClientRect();
+            if (Math.abs(bounds.top - from.bottom) <= 4 && bounds.height >= from.height * .85 &&
+                Math.abs(bounds.left - from.left) <= 4 && bounds.width >= from.width * .85) return next;
+        }
+        return null;
+    }
+
+    function canMove() {
+        if (!navigation.isReelPager() || !settled() || !scrollport?.isConnected ||
+            document.activeElement?.closest('input,textarea,[contenteditable],[role="textbox"]')) return false;
+        for (const node of document.querySelectorAll('[role="dialog"],[role="menu"],[aria-modal="true"],[data-ig-browser-video-menu]')) {
+            if (node.closest('[hidden],[aria-hidden="true"],[inert]') || getComputedStyle(node).visibility !== 'visible') continue;
+            const box = node.getBoundingClientRect();
+            if (box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < innerHeight) return false;
+        }
+        return true;
+    }
+
     window.__igBrowserReelLayout = {
         cardFor,
         isCurrent,
+        nextCard,
+        positionOf,
+        currentCard,
         get direction() { return direction; },
         get scrollport() { return scrollport?.isConnected ? scrollport : null; },
         settled,
+        canMove,
         move(from, target, step) {
-            if (!navigation.isReelPager() || !settled() || !scrollport?.isConnected ||
-                !isCurrent(from) || target.parentElement !== scrollport) return false;
-            if (document.activeElement?.closest('input,textarea,[contenteditable],[role="textbox"]') ||
-                Array.from(document.querySelectorAll('[role="dialog"],[role="menu"],[aria-modal="true"]')).slice(0, 16)
-                    .some(node => !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length &&
-                        getComputedStyle(node).visibility === 'visible')) return false;
-            const bounds = scrollport.getBoundingClientRect();
-            const distance = target.getBoundingClientRect().top - bounds.top;
-            if (distance * step < 1) return false;
+            if (!canMove() || !isCurrent(from) || target.parentElement !== scrollport) return false;
+            const top = positionOf(target);
+            if ((top - scrollport.scrollTop) * step < 1) return false;
+            direction = step;
             lastMove = performance.now();
-            scrollport.scrollBy({top: distance, behavior: 'instant'});
+            // Instagram can reset the smooth scroll while mounting the next slot.
+            scrollport.scrollTo({top, behavior: 'instant'});
             return true;
         }
     };

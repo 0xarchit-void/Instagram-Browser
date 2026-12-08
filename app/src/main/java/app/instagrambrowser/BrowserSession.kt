@@ -36,7 +36,6 @@ internal class BrowserSession(
     private val playbackChanged: (TextSetting, String) -> Unit,
     private val reelViewed: (String) -> Unit,
     private val reelAutoScrollChanged: (Boolean) -> Unit,
-    private val shortcut: (String) -> Unit,
     private val contextActions: (BrowserPage, Uri?, MediaOptions?, Boolean) -> Unit
 ) {
     private var webView: WebView? = null
@@ -70,7 +69,7 @@ internal class BrowserSession(
         fun read(file: String) = container.context.assets.open(file).bufferedReader().use { it.readText() }
         pageAssets = listOf("page-runtime.js", "browser-tools.js").joinToString("\n", transform = ::read)
         for (file in listOf("feed-scroll.js", "tab-navigation.js", "reels-layout.js", "reels-motion.js", "reels-ads.js",
-            "declutter.js", "video-controls.js", "site-details.js", "optional-media.js")) {
+            "declutter.js", "video-controls.js", "site-details.js", "optional-media.js", "touch-gestures.js")) {
             optionalAssets[file] = read(file)
         }
         mediaMenu.prepareScript()
@@ -161,8 +160,6 @@ internal class BrowserSession(
         val script = if (file in installedAssets) "" else optionalAssets.getValue(file)
         return "(() => { $script\n return $action; })()"
     }
-
-    fun hasPageFocus() = pageContext != null && webView?.hasFocus() == true
 
     fun focusPage() {
         webView?.requestFocus()
@@ -287,7 +284,7 @@ internal class BrowserSession(
         }
         val page = pageContext ?: return
         if (styleChanged) view.evaluateJavascript(nextStyle ?: PageAdjustments.clearStyleScript, null)
-        if (!original) applyRuntime(view, page, force = true)
+        if (!original) applyRuntime(view, page)
     }
 
     private fun configureScripts(view: WebView) {
@@ -312,7 +309,6 @@ internal class BrowserSession(
                 return@addWebMessageListener
             }
             when (data.optString("kind")) {
-                "shortcut" -> data.optString("action").takeIf { it in shortcutActions }?.let(shortcut)
                 "playback" -> if (preferences.modifies(Option.VIDEO_CONTROLS)) {
                     val setting = playbackSettings[data.optString("key")] ?: return@addWebMessageListener
                     val selected = data.optString("value")
@@ -343,13 +339,17 @@ internal class BrowserSession(
             add("reels-motion.js")
             if (preferences[Option.ADS]) add("reels-ads.js")
         }
+        if (reels && preferences[Option.REEL_HOLD_MENU] ||
+            route == "direct" && parts.getOrNull(1) == "t" && preferences[Option.MESSAGE_GESTURES]) {
+            add("touch-gestures.js")
+        }
         val navOptions = listOf(Option.HIDE_SEARCH, Option.HIDE_EXPLORE, Option.HIDE_REELS, Option.HIDE_MESSAGES,
             Option.HIDE_NOTIFICATIONS, Option.HIDE_CREATE, Option.HIDE_META)
         if (route == null || profile || route in setOf("explore", "search", "direct") || navOptions.any { preferences[it] }) {
             add("declutter.js")
         }
         if (preferences[Option.PROMOTIONS] && preferences[Option.DECLUTTER]) add("app-prompt")
-        val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.FAST_HOLD, Option.NO_DOUBLE_LIKE, Option.SHORTCUT_PLAY)
+        val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.FAST_HOLD, Option.NO_DOUBLE_LIKE)
         val mediaRoute = route == null || reels || route in setOf("p", "tv", "explore") || parts.getOrNull(1) == "p"
         val usesVideoTools = mediaRoute && videoOptions.any { preferences[it] } ||
             route == null && preferences[Option.NO_AUTOPLAY] ||
@@ -366,7 +366,7 @@ internal class BrowserSession(
         }
     }
 
-    private fun applyRuntime(view: WebView, page: BrowserPage, force: Boolean = false) {
+    private fun applyRuntime(view: WebView, page: BrowserPage) {
         if (preferences[Option.ORIGINAL]) return
         val expected = JSONObject.quote(page.uri.toString())
         val allowed = page.uri.pathSegments.firstOrNull() !in accountRoutes
@@ -378,7 +378,7 @@ internal class BrowserSession(
             .put("auto_scroll_off", container.context.getString(R.string.reels_auto_scroll_off))
             .toString()
         val request = page to configuration
-        if (!force && applying == request) return
+        if (applying == request) return
         applying = request
         val additions = activeAssets(page) - installedAssets
         val setup = buildString {
@@ -527,9 +527,31 @@ internal class BrowserSession(
         } else null
         val image = hit.type in setOf(WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
         if (link == null && !image) return false
+        val canHaveSiteGestures = InstagramLinks.isReelPager(page.uri) ||
+            page.uri.pathSegments.firstOrNull() == "reel" || page.uri.pathSegments.getOrNull(1) == "reel" ||
+            privatePage && page.uri.pathSegments.getOrNull(1) == "t"
+        if (canHaveSiteGestures && location != null && view.width > 0 && view.height > 0) {
+            val (x, y) = location
+            return evaluateOnPage("window.__igBrowserPage?.gestures?.ownedPress($x,$y,${view.width},${view.height}) === true") {
+                if (it != "true" && !playerSuspended && pageContext == page) {
+                    inspectContext(view, page, location, link, privatePage, hit.type)
+                }
+            }
+        }
+        return inspectContext(view, page, location, link, privatePage, hit.type)
+    }
+
+    private fun inspectContext(
+        view: WebView,
+        page: BrowserPage,
+        location: Pair<Float, Float>?,
+        link: Uri?,
+        privatePage: Boolean,
+        hitType: Int
+    ): Boolean {
         if (location == null || !mediaMenu.inspectAt(view, location.first, location.second) { source, options ->
             if (playerSuspended || pageContext != source) return@inspectAt
-            if (link != null || privatePage || hit.type != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+            if (link != null || privatePage || hitType != WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
                 if (link != null || options != null) contextActions(source, link, options, privatePage)
             } else {
                 val (x, y) = location
@@ -746,7 +768,6 @@ internal class BrowserSession(
 
     private companion object {
         val accountRoutes = setOf("accounts", "challenge", "checkpoint", "oauth", "web")
-        val shortcutActions = setOf("find", "save", "zoom-in", "zoom-out")
         val reelId = Regex("[A-Za-z0-9_-]{5,32}")
         val playbackSettings = listOf(
             TextSetting.VIDEO_SPEED, TextSetting.VIDEO_SOUND, TextSetting.VIDEO_VOLUME, TextSetting.VIDEO_REPEAT
