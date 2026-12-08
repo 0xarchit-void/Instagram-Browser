@@ -1,0 +1,178 @@
+package app.instagrambrowser
+
+import org.json.JSONObject
+
+internal object PageAdjustments {
+    private const val STYLE_ID = "ig-browser-style"
+    private const val APP_PROMPT = "data-ig-browser-app-prompt"
+    private val topInstagramPage = "window.top === window && " +
+        "['https://www.instagram.com', 'https://instagram.com'].includes(location.origin)"
+
+    fun styleScript(preferences: BrowserPreferences): String? {
+        val declutter = preferences.modifies(Option.DECLUTTER)
+        val hidePromotions = declutter && preferences.modifies(Option.PROMOTIONS)
+        val css = buildString {
+            if (!preferences[Option.ORIGINAL]) {
+                appendLine("""
+                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div,
+                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div > div {
+                        height: 100% !important;
+                        max-height: 100% !important;
+                    }
+                    [data-ig-browser-reel-scrollport][data-ig-browser-reel-swiping] [data-ig-browser-reel-overlay] {
+                        opacity: 0 !important;
+                        pointer-events: none !important;
+                    }
+                """.trimIndent())
+            }
+            if (preferences.modifies(Option.ADS)) {
+                appendLine("""
+                    main article[aria-label="Sponsored"],
+                    main [role=article][aria-label="Sponsored"] { display: none !important; }
+                    [data-ig-browser-sponsored-reel],
+                    [data-ig-browser-sponsored-reel] * { visibility: hidden !important; }
+                    [data-ig-browser-reel-scrollport] > [data-ig-browser-sponsored-reel]::after {
+                        content: "Swipe up for the next Reel";
+                        visibility: visible;
+                        position: absolute;
+                        inset: 0;
+                        display: grid;
+                        place-items: center;
+                        background: #111318;
+                        color: #e7e8eb;
+                        font: 14px system-ui, sans-serif;
+                        pointer-events: none;
+                    }
+                """.trimIndent())
+            }
+            if (hidePromotions) {
+                appendLine("""
+                    [role=banner] a[href^="https://play.google.com/store/apps/details?id=com.instagram.android"],
+                    [role=banner] a[href^="https://apps.apple.com/"][href*="id389801252"],
+                    [role=dialog][aria-label="Open in Instagram"]:has(a[href^="instagram://"]),
+                    [role=dialog][aria-label="Open in app"]:has(a[href^="instagram://"]),
+                    [$APP_PROMPT] {
+                        display: none !important;
+                    }
+                """.trimIndent())
+            }
+            if (declutter && preferences.modifies(Option.SUGGESTIONS)) {
+                appendLine("""
+                    main aside[aria-label="Suggested for you"],
+                    main aside[aria-label="Suggested accounts"] { display: none !important; }
+                """.trimIndent())
+            }
+            if (preferences.modifies(Option.ANIMATION)) {
+                appendLine("""
+                    html { scroll-behavior: auto !important; }
+                    svg[aria-hidden=true] { animation: none !important; }
+                """.trimIndent())
+            }
+        }
+        if (css.isBlank()) return null
+        return """
+            (() => {
+                if (!($topInstagramPage)) return;
+                const insert = () => {
+                    const css = ${JSONObject.quote(css)};
+                    let style = document.getElementById('$STYLE_ID');
+                    if (style) {
+                        if (style.textContent !== css) style.textContent = css;
+                        return;
+                    }
+                    style = document.createElement('style');
+                    style.id = '$STYLE_ID';
+                    style.textContent = css;
+                    (document.head || document.documentElement).appendChild(style);
+                };
+                if (document.documentElement) insert();
+                else document.addEventListener('DOMContentLoaded', insert, {once: true});
+                ${if (hidePromotions) tagBottomAppPrompt else ""}
+            })();
+        """.trimIndent()
+    }
+
+    private val tagBottomAppPrompt = """
+        if (window.__igBrowserCheckAppPrompt) {
+            window.__igBrowserCheckAppPrompt();
+            return;
+        }
+        const controls = 'button,a[href],[role="button"]';
+        const appLabels = new Set(['open in app', 'open in instagram', 'use the app']);
+        const labels = node => [node.getAttribute('aria-label'), node.getAttribute('title'),
+            node.querySelector('svg[aria-label]')?.getAttribute('aria-label'), node.textContent]
+            .map(value => value?.trim().toLowerCase());
+        const isAppAction = node => labels(node).some(label => appLabels.has(label));
+        const isDismiss = node => labels(node).some(label => ['close', 'dismiss', '×', '✕'].includes(label));
+        const hasPromptActions = container => {
+            const actions = container.querySelectorAll(controls);
+            return actions.length === 2 &&
+                (isAppAction(actions[0]) && isDismiss(actions[1]) || isAppAction(actions[1]) && isDismiss(actions[0]));
+        };
+        const enabled = () => document.getElementById('$STYLE_ID')?.textContent.includes('[$APP_PROMPT]');
+        let tagged;
+        let timer;
+        const tagPrompt = () => {
+            if (!enabled()) return true;
+            if (tagged?.isConnected && hasPromptActions(tagged)) return true;
+            tagged?.removeAttribute('$APP_PROMPT');
+            tagged = undefined;
+            const seen = new Set();
+            for (const offset of [24, 56, 88, 120]) {
+                if (offset >= innerHeight) break;
+                const nodes = document.elementsFromPoint(innerWidth / 2, innerHeight - offset);
+                for (const node of nodes) {
+                    for (let container = node; container && container !== document.body && !seen.has(container);
+                        container = container.parentElement) {
+                        seen.add(container);
+                        const position = getComputedStyle(container).position;
+                        if (position !== 'fixed' && position !== 'sticky') continue;
+                        const rect = container.getBoundingClientRect();
+                        if (rect.width < innerWidth * .55 || rect.height < 32 ||
+                            rect.height > Math.min(200, innerHeight * .34) || Math.abs(innerHeight - rect.bottom) > 72) continue;
+                        if (container.closest('[role="dialog"],[aria-modal="true"]') ||
+                            container.querySelector('form,input,textarea,[contenteditable]')) continue;
+                        if (hasPromptActions(container)) {
+                            container.setAttribute('$APP_PROMPT', '');
+                            tagged = container;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        };
+        const checkPrompt = () => {
+            if (!enabled()) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                if (!tagPrompt()) timer = setTimeout(tagPrompt, 1700);
+            }, 250);
+        };
+        window.__igBrowserCheckAppPrompt = checkPrompt;
+        window.navigation?.addEventListener('currententrychange', event => {
+            if (event.from.url && new URL(event.from.url).pathname === location.pathname) return;
+            checkPrompt();
+        });
+        document.addEventListener('scrollend', event => {
+            if (!tagged?.isConnected && (event.target === document || event.target === document.scrollingElement)) checkPrompt();
+        }, true);
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', checkPrompt, {once: true});
+        else checkPrompt();
+    """.trimIndent()
+
+    val clearStyleScript = """
+        (() => {
+            if ($topInstagramPage) document.getElementById('$STYLE_ID')?.remove();
+        })();
+    """.trimIndent()
+
+    val pauseVideoScript = """
+        (() => {
+            if (!($topInstagramPage)) return;
+            for (const video of document.getElementsByTagName('video')) {
+                if (!video.paused && !video.ended) video.pause();
+            }
+        })();
+    """.trimIndent()
+}

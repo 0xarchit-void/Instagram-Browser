@@ -1,0 +1,38 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent">
+
+    <FrameLayout android:id="@+id/content" android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <FrameLayout android:id="@+id/browser_host" android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+        <ProgressBar android:id="@+id/browser_loading" style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent" android:layout_height="4dp"
+            android:layout_gravity="top" android:indeterminateOnly="true" android:indeterminate="true"
+            android:contentDescription="@string/loading_instagram" android:visibility="gone" />
+
+        <LinearLayout android:id="@+id/recovery" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_gravity="center" android:gravity="center"
+            android:padding="24dp" android:visibility="gone">
+            <TextView android:id="@+id/recovery_message" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:gravity="center" android:textSize="18sp" />
+            <Button android:id="@+id/retry" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="@string/try_again" />
+        </LinearLayout>
+
+        <ImageButton android:id="@+id/browser_settings" android:layout_width="48dp"
+            android:layout_height="48dp" android:layout_gravity="bottom|start"
+            android:layout_marginStart="4dp" android:layout_marginBottom="64dp"
+            android:background="@drawable/control_background"
+            android:padding="14dp" android:src="@drawable/ic_settings"
+            android:contentDescription="@string/settings" android:visibility="invisible" />
+
+        <FrameLayout android:id="@+id/panel" android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="?android:attr/windowBackground" android:visibility="gone" />
+    </FrameLayout>
+
+    <FrameLayout android:id="@+id/fullscreen_host" android:layout_width="match_parent"
+        android:layout_height="match_parent" android:background="#000000" android:visibility="gone" />
+</FrameLayout>

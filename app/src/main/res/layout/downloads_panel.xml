@@ -1,0 +1,24 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:paddingHorizontal="16dp">
+    <TextView android:id="@+id/download_status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:paddingVertical="8dp" android:visibility="gone" />
+    <ProgressBar android:id="@+id/download_progress" style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:max="100" android:contentDescription="@string/download_progress" android:visibility="gone" />
+    <Button android:id="@+id/download_cancel" style="@style/BrowserPanelAction"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="@string/cancel_download" android:visibility="gone" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ListView android:id="@+id/download_files" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:visibility="gone" />
+        <LinearLayout android:id="@+id/download_list_state" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:orientation="vertical" android:paddingVertical="16dp">
+            <TextView android:id="@+id/download_list_message" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="@string/loading_downloads" />
+            <Button android:id="@+id/download_list_retry" style="@style/BrowserPanelAction"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/try_again" android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
+</LinearLayout>

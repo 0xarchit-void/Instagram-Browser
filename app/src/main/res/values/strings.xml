@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">Instagram Browser</string>
+    <string name="settings">Settings</string>
+    <string name="save_media">Save media</string>
+    <string name="downloads">Downloads</string>
+    <string name="done">Done</string>
+    <string name="try_again">Try again</string>
+    <string name="exit_fullscreen">Exit fullscreen</string>
+    <string name="save_visible_media">Save visible media</string>
+    <string name="refresh_instagram">Refresh Instagram</string>
+    <string name="website">Website</string>
+    <string name="playback">Playback</string>
+    <string name="navigation">Navigation</string>
+    <string name="open_instagram_links">Open Instagram links</string>
+    <string name="link_defaults">Link defaults</string>
+    <string name="instagram_url_hint">Instagram URL</string>
+    <string name="open_link">Open</string>
+    <string name="invalid_instagram_url">Enter an Instagram link.</string>
+    <string name="instagram_links_only">This browser opens Instagram links. Share an Instagram URL or paste it in Settings.</string>
+    <string name="loading_instagram">Loading Instagram</string>
+    <string name="download_preferences">Download preferences</string>
+    <string name="browser_data">Browser data</string>
+    <string name="clear_cache">Clear cache</string>
+    <string name="clear_login_session">Clear login session</string>
+    <string name="clear_browsing_data">Clear all browsing data</string>
+    <string name="clear_browsing_data_help">Update Android System WebView to clear all site storage from here.</string>
+    <string name="download_progress">Download progress</string>
+    <string name="cancel_download">Cancel download</string>
+    <string name="loading_downloads">Loading downloads…</string>
+    <string name="no_downloads">No saved media.</string>
+    <string name="downloads_unavailable">Downloads are unavailable.</string>
+    <string name="download_size">%1$s\n%2$s</string>
+</resources>
