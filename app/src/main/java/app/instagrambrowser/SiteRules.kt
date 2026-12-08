@@ -23,14 +23,19 @@ internal object SiteRules {
 
     fun hasWebIntegrations(uri: Uri) = isSite(uri) && origin(uri) in pageOrigins
 
-    fun isMedia(uri: Uri): Boolean {
+    fun isMedia(uri: Uri, commentGif: Boolean = false): Boolean {
         if (!isHttps(uri)) return false
         val host = uri.normalizedHost
-        if (host !in pageHosts && mediaDomains.none { host == it || host.endsWith(".$it") }) return false
+        val gifHost = commentGif && (host == "fbsbx.com" || host.endsWith(".fbsbx.com"))
+        if (!gifHost && host !in pageHosts && mediaDomains.none { host == it || host.endsWith(".$it") }) return false
         val path = uri.encodedPath.orEmpty().lowercase(Locale.ROOT)
         return path.substringAfterLast('.') !in streamExtensions &&
-            uri.queryParameterNames.none { it.equals("bytestart", true) || it.equals("byteend", true) }
+            uri.queryParameterNames.none { it.lowercase(Locale.ROOT) in partialQuery }
     }
+
+    fun isPublicMediaAddress(uri: Uri) = isMedia(uri) && uri.encodedQuery == null && uri.fragment == null &&
+        mediaDomains.any { uri.normalizedHost == it || uri.normalizedHost.endsWith(".$it") } &&
+        publicFile.matches(uri.encodedPath.orEmpty())
 
     fun origin(uri: Uri) = "https://${uri.normalizedHost}"
 
@@ -50,7 +55,9 @@ internal object SiteRules {
 
     private val advertisementPaths = setOf("/gampad/ads", "/gampad/ad")
     private val analyticsPaths = setOf("/collect", "/g/collect", "/mp/collect")
-    private val streamExtensions = setOf("mpd", "m3u8", "m4s")
+    private val streamExtensions = setOf("mpd", "m3u8", "m4s", "ts")
+    private val partialQuery = setOf("bytestart", "byteend", "range")
+    private val publicFile = Regex("""^/(?:[A-Za-z0-9._-]{1,45}/){0,5}[A-Za-z0-9._-]{1,60}\.(?:jpg|jpeg|png|webp|gif|avif|mp4|webm|m4a)$""", RegexOption.IGNORE_CASE)
     private val Uri.normalizedHost get() = host.orEmpty().lowercase(Locale.ROOT)
 
     private fun emptyResponse(code: Int, reason: String) = WebResourceResponse(

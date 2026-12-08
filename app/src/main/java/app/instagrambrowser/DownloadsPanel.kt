@@ -31,11 +31,12 @@ internal class DownloadsPanel(
     private val files = SavedFilesAdapter()
     private var observing: Job? = null
     private var querying: Job? = null
+    private var displayedTransfer: Long? = null
 
     init {
         list.adapter = files
         list.setOnItemClickListener { _, _, position, _ -> openFile(files.getItem(position)) }
-        cancel.setOnClickListener { downloads.cancel() }
+        cancel.setOnClickListener { displayedTransfer?.let { downloads.cancel(it) } }
         retry.setOnClickListener { loadFiles() }
     }
 
@@ -61,6 +62,7 @@ internal class DownloadsPanel(
 
     private fun renderTransfer(state: TransferState?) {
         val active = state?.takeIf { it.active }
+        displayedTransfer = active?.id
         val label = if (active != null) {
             context.getString(R.string.download_size, active.name, Formatter.formatShortFileSize(context, active.received))
         } else state?.message.orEmpty()

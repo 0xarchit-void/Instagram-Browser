@@ -1,23 +1,29 @@
 (() => {
     'use strict';
     const navigation = window.__igBrowserTabNavigation;
-    if (!navigation || window.__igBrowserReelLayout) return;
-    window.__igBrowserReelLayout = true;
+    const page = window.__igBrowserPage;
+    if (!navigation || !page || window.__igBrowserReelLayout) return;
 
     const marker = 'data-ig-browser-reel-scrollport';
     const overlay = 'data-ig-browser-reel-overlay';
     const swiping = 'data-ig-browser-reel-swiping';
     const controls = 'a,button,input,textarea,[role="button"],[role="dialog"],[role="slider"],[contenteditable]';
-    const passiveCapture = {capture: true, passive: true};
+    const passiveCapture = {capture: true, passive: true, signal: page.signal};
+    const overlays = new Set();
     let scrollport;
     let touch;
     let restoreTimer;
+    let lastMove = -Infinity;
+    let direction = 1;
+    const motion = () => window.__igBrowserReelMotion;
 
     function tagOverlay(video) {
         const layer = video.nextElementSibling;
         if (!scrollport.contains(video) || !layer || layer.hasAttribute(overlay) || layer.querySelector('video') ||
             !layer.querySelector('a[href*="/reels/audio/"]') ||
             !layer.querySelector('[aria-label="Comment" i],[aria-label="Share" i]')) return;
+        for (const item of overlays) if (!item.isConnected) overlays.delete(item);
+        overlays.add(layer);
         layer.setAttribute(overlay, '');
     }
 
@@ -49,12 +55,20 @@
     function restoreOverlays() {
         clearTimeout(restoreTimer);
         scrollport?.removeAttribute(swiping);
-        window.__igBrowserReelMotion?.setSwiping(false);
+        motion()?.setSwiping(false);
     }
 
-    function endTouch() {
+    function endTouch(event) {
         if (!touch) return;
+        const start = touch;
         touch = undefined;
+        const end = event?.type === 'touchend' ? Array.from(event.changedTouches)
+            .find(point => point.identifier === start.identifier) : null;
+        const dy = end ? end.clientY - start.clientY : 0;
+        if (end && Math.abs(dy) >= 50 && Math.abs(dy) >= Math.abs(end.clientX - start.clientX) * 1.5) {
+            direction = dy < 0 ? 1 : -1;
+            lastMove = performance.now();
+        }
         document.removeEventListener('touchmove', detectVerticalSwipe, true);
         if (scrollport?.hasAttribute(swiping)) restoreTimer = setTimeout(restoreOverlays, 210);
     }
@@ -70,7 +84,7 @@
         if (dy >= 16 && dy >= dx * 1.5) {
             document.removeEventListener('touchmove', detectVerticalSwipe, true);
             scrollport?.setAttribute(swiping, '');
-            window.__igBrowserReelMotion?.setSwiping(true);
+            motion()?.setSwiping(true);
         } else if (dx >= 16 && dx >= dy * 1.5) endTouch();
     }
 
@@ -86,24 +100,67 @@
     window.addEventListener('touchcancel', endTouch, passiveCapture);
 
     function leaveReels() {
-        if (!scrollport) return;
         endTouch();
         restoreOverlays();
-        for (const video of scrollport.getElementsByTagName('video')) {
-            if (!video.paused && !video.ended) video.pause();
-        }
-        scrollport.removeAttribute(marker);
+        for (const layer of overlays) layer.removeAttribute(overlay);
+        overlays.clear();
+        scrollport?.removeAttribute(marker);
         scrollport = undefined;
+        direction = 1;
+        lastMove = -Infinity;
     }
 
     function update() {
         if (navigation.isReels()) fitReels(document.querySelector('main video,[role="main"] video'));
     }
 
-    for (const event of ['loadedmetadata', 'play']) document.addEventListener(event, e => fitReels(e.target), true);
-    window.navigation?.addEventListener('currententrychange', event => {
+    const settled = () => !touch && !document.hidden && !page.settings.suspended && performance.now() - lastMove >= 260;
+    function cardFor(video) {
+        if (!(video instanceof HTMLVideoElement) || !navigation.isReelPager() ||
+            !scrollport?.isConnected || !scrollport.contains(video)) return null;
+        let card = video.parentElement;
+        while (card && card.parentElement !== scrollport) card = card.parentElement;
+        if (card && card.querySelector('video') === video && card.querySelectorAll('video').length === 1) return card;
+        return null;
+    }
+    function isCurrent(card) {
+        if (!card || !scrollport?.isConnected || card.parentElement !== scrollport) return false;
+        const port = scrollport.getBoundingClientRect();
+        const center = port.top + port.height / 2;
+        const bounds = card.getBoundingClientRect();
+        return bounds.top <= center && bounds.bottom > center;
+    }
+
+    window.__igBrowserReelLayout = {
+        cardFor,
+        isCurrent,
+        get direction() { return direction; },
+        get scrollport() { return scrollport?.isConnected ? scrollport : null; },
+        settled,
+        move(from, target, step) {
+            if (!navigation.isReelPager() || !settled() || !scrollport?.isConnected ||
+                !isCurrent(from) || target.parentElement !== scrollport) return false;
+            if (document.activeElement?.closest('input,textarea,[contenteditable],[role="textbox"]') ||
+                Array.from(document.querySelectorAll('[role="dialog"],[role="menu"],[aria-modal="true"]')).slice(0, 16)
+                    .some(node => !node.closest('[hidden],[aria-hidden="true"],[inert]') && node.getClientRects().length &&
+                        getComputedStyle(node).visibility === 'visible')) return false;
+            const bounds = scrollport.getBoundingClientRect();
+            const distance = target.getBoundingClientRect().top - bounds.top;
+            if (distance * step < 1) return false;
+            lastMove = performance.now();
+            scrollport.scrollBy({top: distance, behavior: 'instant'});
+            return true;
+        }
+    };
+    for (const event of ['loadedmetadata', 'play']) {
+        document.addEventListener(event, e => fitReels(e.target), {capture: true, signal: page.signal});
+    }
+    page.onChange(() => {
         if (!navigation.isReels()) leaveReels();
-        else if (event.from.url !== location.href) requestAnimationFrame(update);
+        else if (!scrollport?.isConnected) update();
     });
-    update();
+    page.onStop(() => {
+        leaveReels();
+        delete window.__igBrowserReelLayout;
+    });
 })();

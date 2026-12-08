@@ -3,6 +3,9 @@
     if (window.top !== window || window.__igBrowserFeedScroll) return;
     if (!['https://www.instagram.com', 'https://instagram.com'].includes(location.origin)) return;
 
+    const page = window.__igBrowserPage;
+    if (!page) return;
+    const baseEvents = {signal: page.signal};
     const tabLinks = new Set(['/explore/', '/reels/', '/direct/inbox/']);
     const tolerance = 32;
     const feedMedia = 'main img, main video, [role="main"] img, [role="main"] video';
@@ -96,19 +99,24 @@
     function start() {
         if (window.__igBrowserFeedScroll || !window.navigation?.currentEntry) return;
         window.__igBrowserFeedScroll = true;
-        navigation.addEventListener('navigate', onNavigate);
-        window.addEventListener('popstate', onPopState);
-        document.addEventListener('pointerdown', rememberLink, {capture: true, passive: true});
-        document.addEventListener('click', rememberLink, {capture: true, passive: true});
+        navigation.addEventListener('navigate', onNavigate, baseEvents);
+        window.addEventListener('popstate', onPopState, baseEvents);
+        const capture = {...baseEvents, capture: true, passive: true};
+        document.addEventListener('pointerdown', rememberLink, capture);
+        document.addEventListener('click', rememberLink, capture);
         window.addEventListener('pagehide', () => {
             saved = undefined;
             gesture = undefined;
             cancelRestore?.();
+        }, baseEvents);
+        page.onStop(() => {
+            cancelRestore?.();
+            delete window.__igBrowserFeedScroll;
         });
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', start, {once: true});
+        document.addEventListener('DOMContentLoaded', start, {once: true, signal: page.signal});
     } else {
         start();
     }

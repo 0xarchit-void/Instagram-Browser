@@ -16,12 +16,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 
 internal class BrowserChrome(
     private val activity: MainActivity,
-    private val page: () -> Uri?
-) : WebChromeClient() {
+    private val page: () -> BrowserPage?
+) {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var chooserOpen = false
-    private var chooserPage: Uri? = null
+    private var chooserPage: BrowserPage? = null
     private var permission: PermissionRequest? = null
+    private var permissionPage: BrowserPage? = null
     private var permissionDialog: AlertDialog? = null
     private var androidPermissionOpen = false
 
@@ -32,7 +33,7 @@ internal class BrowserChrome(
         fileCallback = null
         chooserPage = null
         val uris = if (result.resultCode == Activity.RESULT_OK && requestedPage != null && requestedPage == page()) {
-            FileChooserParams.parseResult(result.resultCode, result.data)
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
                 ?.filter { uri ->
                     uri.scheme == "content" && DocumentsContract.isDocumentUri(activity, uri) &&
                         activity.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
@@ -45,17 +46,40 @@ internal class BrowserChrome(
     private val androidPermissions = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         androidPermissionOpen = false
         val request = permission ?: return@registerForActivityResult
-        permission = null
-        grantIfAllowed(request)
+        finishPermission(request)
     }
 
-    override fun onShowFileChooser(
-        webView: WebView,
+    fun clientFor(attached: WebView, active: () -> Boolean): WebChromeClient = object : WebChromeClient() {
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+            if (view !== attached || !active()) {
+                callback.onReceiveValue(null)
+                return true
+            }
+            return chooseFiles(callback, params)
+        }
+
+        override fun onPermissionRequest(request: PermissionRequest) {
+            if (active()) requestPermission(request) else request.deny()
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) = cancelPermission(request)
+
+        override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            if (!active() || page() == null) callback.onCustomViewHidden()
+            else activity.enterFullscreen(view, callback)
+        }
+
+        override fun onHideCustomView() {
+            if (active()) activity.exitFullscreen()
+        }
+    }
+
+    private fun chooseFiles(
         callback: ValueCallback<Array<Uri>>,
-        params: FileChooserParams
+        params: WebChromeClient.FileChooserParams
     ): Boolean {
         val source = page()
-        if (source == null || chooserOpen || params.mode !in listOf(FileChooserParams.MODE_OPEN, FileChooserParams.MODE_OPEN_MULTIPLE)) {
+        if (source == null || chooserOpen || params.mode !in listOf(WebChromeClient.FileChooserParams.MODE_OPEN, WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)) {
             callback.onReceiveValue(null)
             return true
         }
@@ -65,7 +89,7 @@ internal class BrowserChrome(
             addCategory(Intent.CATEGORY_OPENABLE)
             type = types.singleOrNull() ?: "*/*"
             if (types.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
         }
         fileCallback = callback
         chooserPage = source
@@ -81,13 +105,15 @@ internal class BrowserChrome(
         return true
     }
 
-    override fun onPermissionRequest(request: PermissionRequest) {
-        if (!matchesCurrentPage(request) || permission != null || androidPermissionOpen ||
+    private fun requestPermission(request: PermissionRequest) {
+        val source = page()
+        if (source == null || !matchesOrigin(request, source) || permission != null || androidPermissionOpen ||
             request.resources.isEmpty() || request.resources.any { it !in mediaPermissions }) {
             request.deny()
             return
         }
         permission = request
+        permissionPage = source
         val requested = request.resources.mapNotNull(mediaPermissions::get).distinct()
         val label = when {
             requested.size == 2 -> "camera and microphone"
@@ -98,10 +124,13 @@ internal class BrowserChrome(
             .setMessage("Allow Instagram to use your $label on this page?")
             .setNegativeButton("Deny") { _, _ -> denyPermission() }
             .setPositiveButton("Continue") { _, _ ->
+                if (permission !== request || page() != source) {
+                    denyPermission()
+                    return@setPositiveButton
+                }
                 val missing = requested.filter { activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
                 if (missing.isEmpty()) {
-                    permission = null
-                    grantIfAllowed(request)
+                    finishPermission(request)
                 } else {
                     androidPermissionOpen = true
                     androidPermissions.launch(missing.toTypedArray())
@@ -112,15 +141,19 @@ internal class BrowserChrome(
             .show()
     }
 
-    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+    private fun cancelPermission(request: PermissionRequest) {
         if (permission === request) {
             permission = null
+            permissionPage = null
             permissionDialog?.dismiss()
         }
     }
 
-    private fun grantIfAllowed(request: PermissionRequest) {
-        if (!matchesCurrentPage(request)) {
+    private fun finishPermission(request: PermissionRequest) {
+        val source = permissionPage
+        permission = null
+        permissionPage = null
+        if (source == null || source != page() || !matchesOrigin(request, source)) {
             request.deny()
             return
         }
@@ -130,22 +163,15 @@ internal class BrowserChrome(
         if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
     }
 
-    private fun matchesCurrentPage(request: PermissionRequest): Boolean {
-        val current = page() ?: return false
-        return SiteRules.hasWebIntegrations(request.origin) && SiteRules.origin(current) == SiteRules.origin(request.origin)
-    }
+    private fun matchesOrigin(request: PermissionRequest, source: BrowserPage) =
+        SiteRules.hasWebIntegrations(request.origin) && SiteRules.origin(source.uri) == SiteRules.origin(request.origin)
 
     private fun denyPermission() {
         val request = permission
         permission = null
+        permissionPage = null
         request?.deny()
     }
-
-    override fun onShowCustomView(view: View, callback: CustomViewCallback) {
-        if (page() == null) callback.onCustomViewHidden() else activity.enterFullscreen(view, callback)
-    }
-
-    override fun onHideCustomView() = activity.exitFullscreen()
 
     fun reset() {
         val callback = fileCallback

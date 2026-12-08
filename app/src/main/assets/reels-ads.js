@@ -1,8 +1,12 @@
 (() => {
     'use strict';
     const navigation = window.__igBrowserTabNavigation;
-    if (!navigation || window.__igBrowserReelAds) return;
+    const page = window.__igBrowserPage;
+    const layout = window.__igBrowserReelLayout;
+    if (!navigation || !page || !layout || window.__igBrowserReelAds) return;
     window.__igBrowserReelAds = true;
+    const onPager = () => page.settings.ads && navigation.isReelPager();
+    const capture = {capture: true, signal: page.signal};
 
     const marker = 'data-ig-browser-sponsored-reel';
     const sponsored = new Set(['sponsored', 'sponsored reel', 'advertisement', 'paid advertisement']);
@@ -18,11 +22,9 @@
     let active;
     let preferredVideo;
     let upcoming;
-    let touchStart;
     let timer;
-    let settling = false;
-    let deferred = false;
-    let direction = 1;
+    let releaseTimer;
+    let route;
 
     function clearMark(video) {
         const record = marked.get(video);
@@ -68,7 +70,7 @@
         const bounds = card.getBoundingClientRect();
         const inFooter = box => box.top >= Math.max(bounds.top + bounds.height * .6, bounds.bottom - 96) &&
             box.bottom <= bounds.bottom + 48;
-        for (const node of [card, ...card.querySelectorAll('[aria-label],[title]')]) {
+        for (const node of [card, ...Array.from(card.querySelectorAll('[aria-label],[title]')).slice(0, 100)]) {
             if (node.closest(dialog)) continue;
             const aria = normalize(node.getAttribute('aria-label'));
             const title = normalize(node.getAttribute('title'));
@@ -80,7 +82,8 @@
         // Instagram can render the badge and CTA as nested text inside clickable overlays.
         const labels = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
-        for (let label = labels.nextNode(); label; label = labels.nextNode()) {
+        let remaining = 240;
+        for (let label = labels.nextNode(); label && remaining-- > 0; label = labels.nextNode()) {
             const text = normalize(label.data);
             if (text !== 'ad' && !sponsored.has(text) && !adActions.has(text)) continue;
             const parent = label.parentElement;
@@ -102,6 +105,7 @@
         if (!scrollport?.matches(scrollportSelector) || !centered(active.card) ||
             document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest(dialog)) return;
 
+        const direction = layout.direction;
         const sibling = direction > 0 ? 'nextElementSibling' : 'previousElementSibling';
         let next = active.card[sibling];
         for (let offset = 0; next && offset < 3; offset++, next = next[sibling]) {
@@ -114,11 +118,11 @@
                 continue;
             }
             if (player.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) break;
-            const distance = next.getBoundingClientRect().top - scrollport.getBoundingClientRect().top;
-            if (distance * direction < 1) return;
-            active.skipped = true;
-            scrollport.scrollBy({top: distance, behavior: 'instant'});
-            return;
+            if (layout.move(active.card, next, direction)) {
+                active.skipped = true;
+                return;
+            }
+            break;
         }
         const delay = retryDelays[active.attempts++];
         if (delay !== undefined) schedule(delay);
@@ -148,24 +152,19 @@
     function currentVideo() {
         const hint = preferredVideo ?? active?.video;
         if (centered(hint)) return hint;
-        const scrollport = document.querySelector(scrollportSelector);
+        const scrollport = layout.scrollport;
         if (scrollport) {
             for (const card of scrollport.children) {
                 if (centered(card)) return card.querySelector('video');
             }
             return null;
         }
-        return Array.from(document.querySelectorAll('main video,[role="main"] video')).find(centered);
+        return null;
     }
 
     function checkCurrentReel() {
         timer = undefined;
-        if (!navigation.isReels()) return;
-        if (touchStart) {
-            deferred = true;
-            return;
-        }
-        settling = false;
+        if (!onPager() || !layout.settled() || !layout.scrollport) return;
         const video = currentVideo();
         preferredVideo = undefined;
         for (const [player, record] of marked) {
@@ -201,10 +200,10 @@
     }
 
     function onPlay(video) {
-        if (!(video instanceof HTMLVideoElement) || !navigation.isReels() || video.paused) return;
+        if (!(video instanceof HTMLVideoElement) || !onPager() || video.paused || !layout.scrollport?.contains(video)) return;
         const media = source(video);
         if (blockKnownAd(video, media)) {
-            if (!settling && timer === undefined && !active?.skipped && centered(video)) {
+            if (layout.settled() && timer === undefined && !active?.skipped && centered(video)) {
                 preferredVideo = video;
                 schedule();
             }
@@ -212,20 +211,20 @@
         }
         if (active?.video === video && active.source === media && (active.complete || timer !== undefined)) return;
         preferredVideo = video;
-        if (!settling) schedule();
+        if (layout.settled()) schedule();
     }
 
-    for (const event of ['play', 'playing']) document.addEventListener(event, e => onPlay(e.target), true);
+    for (const event of ['play', 'playing']) document.addEventListener(event, e => onPlay(e.target), capture);
     document.addEventListener('loadedmetadata', e => {
         const video = e.target;
-        if (!(video instanceof HTMLVideoElement) || !navigation.isReels() || touchStart || settling) return;
+        if (!(video instanceof HTMLVideoElement) || !onPager() || !layout.settled() || !layout.scrollport?.contains(video)) return;
         const card = active?.card;
         if (card?.nextElementSibling?.contains(video)) checkUpcoming(card);
         else if (!active && timer === undefined && centered(video)) {
             preferredVideo = video;
             schedule();
         }
-    }, true);
+    }, capture);
     for (const event of ['emptied', 'loadstart']) document.addEventListener(event, e => {
         const video = e.target;
         const known = marked.get(video);
@@ -235,46 +234,35 @@
         if (known && (!next || (known.source && known.source !== next))) clearMark(video);
         if (video === active?.video && (!next || (active.source && active.source !== next))) {
             active = undefined;
-            if (!settling) {
-                clearTimeout(timer);
-                timer = undefined;
-            }
-        }
-    }, true);
-
-    const touchOptions = {capture: true, passive: true};
-    document.addEventListener('touchstart', event => {
-        touchStart = navigation.isReels() && event.touches.length === 1 ? event.touches[0] : undefined;
-    }, touchOptions);
-    document.addEventListener('touchend', event => {
-        const start = touchStart;
-        touchStart = undefined;
-        const end = event.changedTouches[0];
-        const dy = start && end?.identifier === start.identifier ? end.clientY - start.clientY : 0;
-        if (Math.abs(dy) >= 50 && Math.abs(dy) >= Math.abs(end.clientX - start.clientX) * 1.5) {
-            direction = dy < 0 ? 1 : -1;
-            active = undefined;
-            preferredVideo = undefined;
-            settling = true;
-            schedule(260);
-        } else if (deferred) schedule();
-        deferred = false;
-    }, touchOptions);
-    document.addEventListener('touchcancel', () => {
-        touchStart = undefined;
-        if (deferred) schedule();
-        deferred = false;
-    }, touchOptions);
-
-    window.navigation?.addEventListener('currententrychange', event => {
-        if (event.from.url === location.href) return;
-        if (!navigation.isReels()) {
-            for (const video of marked.keys()) clearMark(video);
             clearTimeout(timer);
-            timer = active = preferredVideo = upcoming = touchStart = undefined;
-            settling = deferred = false;
-            direction = 1;
-        } else if (timer === undefined && !active) schedule();
+            timer = undefined;
+        }
+    }, capture);
+
+    for (const type of ['touchend', 'touchcancel']) {
+        window.addEventListener(type, () => {
+            if (!onPager() || !layout.scrollport) return;
+            clearTimeout(releaseTimer);
+            releaseTimer = setTimeout(() => schedule(), 280);
+        }, {...capture, passive: true});
+    }
+
+    function reset() {
+        for (const video of marked.keys()) clearMark(video);
+        clearTimeout(timer);
+        clearTimeout(releaseTimer);
+        timer = active = preferredVideo = upcoming = undefined;
+    }
+
+    page.onChange(() => {
+        const next = onPager() ? location.href : undefined;
+        if (route === next) return;
+        route = next;
+        reset();
+        if (next) schedule();
     });
-    if (navigation.isReels()) schedule();
+    page.onStop(() => {
+        reset();
+        delete window.__igBrowserReelAds;
+    });
 })();

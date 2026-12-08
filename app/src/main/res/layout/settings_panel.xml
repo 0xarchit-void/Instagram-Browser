@@ -3,6 +3,8 @@
     android:fillViewport="true">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:orientation="vertical" android:paddingHorizontal="16dp" android:paddingBottom="16dp">
+        <Button android:id="@+id/settings_tools" style="@style/BrowserPanelAction"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/browser_tools" />
         <Button android:id="@+id/settings_downloads" style="@style/BrowserPanelAction"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/downloads" />
         <Button android:id="@+id/settings_save_media" style="@style/BrowserPanelAction"
@@ -19,13 +21,29 @@
         <Switch android:id="@+id/settings_declutter" style="@style/BrowserSettingToggle" />
         <Switch android:id="@+id/settings_promotions" style="@style/BrowserSettingToggle" />
         <Switch android:id="@+id/settings_suggestions" style="@style/BrowserSettingToggle" />
+        <LinearLayout android:id="@+id/settings_declutter_controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
 
         <TextView style="@style/BrowserPanelHeading" android:text="@string/playback" />
         <Switch android:id="@+id/settings_animation" style="@style/BrowserSettingToggle" />
         <Switch android:id="@+id/settings_background_video" style="@style/BrowserSettingToggle" />
+        <LinearLayout android:id="@+id/settings_playback_controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
 
         <TextView style="@style/BrowserPanelHeading" android:text="@string/navigation" />
         <Switch android:id="@+id/settings_swipe_tabs" style="@style/BrowserSettingToggle" />
+        <LinearLayout android:id="@+id/settings_navigation_controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView style="@style/BrowserPanelHeading" android:text="@string/display_options" />
+        <LinearLayout android:id="@+id/settings_display_controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
+
+        <TextView style="@style/BrowserPanelHeading" android:text="@string/keyboard_shortcuts" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:paddingHorizontal="8dp" android:text="@string/find_shortcut" />
+        <LinearLayout android:id="@+id/settings_shortcut_controls" android:orientation="vertical"
+            android:layout_width="match_parent" android:layout_height="wrap_content" />
 
         <TextView style="@style/BrowserPanelHeading" android:text="@string/download_preferences" />
         <Switch android:id="@+id/settings_ask_filename" style="@style/BrowserSettingToggle" />
@@ -40,5 +58,9 @@
         <TextView android:id="@+id/settings_clear_data_help"
             android:layout_width="match_parent" android:layout_height="wrap_content"
             android:paddingHorizontal="8dp" android:text="@string/clear_browsing_data_help" />
+        <Button android:id="@+id/settings_backup" style="@style/BrowserPanelAction"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/settings_backup" />
+        <Button android:id="@+id/settings_about" style="@style/BrowserPanelAction"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/about" />
     </LinearLayout>
 </ScrollView>

@@ -1,7 +1,8 @@
 (() => {
     'use strict';
     const navigation = window.__igBrowserTabNavigation;
-    if (!navigation || window.__igBrowserReelMotion) return;
+    const page = window.__igBrowserPage;
+    if (!navigation || !page || window.__igBrowserReelMotion) return;
 
     const scrollportSelector = '[data-ig-browser-reel-scrollport]';
     const titleSelector = 'a[href*="/reels/audio/"]';
@@ -69,11 +70,9 @@
 
     function release(link, state) {
         visibility.unobserve(link);
-        if (navigation.isReels()) {
-            for (const animation of state.effects) {
-                if (pausedTitles.delete(animation) && animation.effect?.target?.isConnected && animation.playState === 'paused') {
-                    animation.play();
-                }
+        for (const animation of state.effects) {
+            if (pausedTitles.delete(animation) && animation.effect?.target?.isConnected && animation.playState === 'paused') {
+                animation.play();
             }
         }
         titles.delete(link);
@@ -135,15 +134,7 @@
         const card = scrollport && cardFor(e.target);
         if (card) changedCards.add(card);
         if (card || !scrollport?.isConnected) scheduleScan();
-    }, true);
-    window.navigation?.addEventListener('currententrychange', event => {
-        if (event.from.url === location.href) return;
-        if (navigation.isReels()) scheduleScan();
-        else {
-            clearTimeout(queuedScan);
-            scan();
-        }
-    });
+    }, {capture: true, signal: page.signal});
 
     window.__igBrowserReelMotion = {
         setSwiping(value) {
@@ -160,5 +151,20 @@
             scheduleScan();
         }
     };
-    if (navigation.isReels()) scheduleScan();
+    page.onChange(settings => {
+        window.__igBrowserReelMotion.setReduced(!!settings.animation);
+        if (navigation.isReels()) scheduleScan();
+        else {
+            clearTimeout(queuedScan);
+            scan();
+        }
+    });
+    page.onStop(() => {
+        clearTimeout(queuedScan);
+        cardChanges.disconnect();
+        visibility.disconnect();
+        for (const [link, state] of titles) release(link, state);
+        changedCards.clear();
+        delete window.__igBrowserReelMotion;
+    });
 })();

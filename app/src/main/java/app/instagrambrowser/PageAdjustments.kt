@@ -25,10 +25,24 @@ internal object PageAdjustments {
                     }
                 """.trimIndent())
             }
+            if (!preferences[Option.ORIGINAL]) {
+                appendLine("""
+                    [data-ig-browser-hidden] { display: none !important; }
+                    [data-ig-browser-feed-filtered] {
+                        height: 1px !important;
+                        min-height: 0 !important;
+                        max-height: 1px !important;
+                        margin-block: 0 !important;
+                        padding-block: 0 !important;
+                        border-width: 0 !important;
+                        overflow: hidden !important;
+                        visibility: hidden !important;
+                        pointer-events: none !important;
+                    }
+                """.trimIndent())
+            }
             if (preferences.modifies(Option.ADS)) {
                 appendLine("""
-                    main article[aria-label="Sponsored"],
-                    main [role=article][aria-label="Sponsored"] { display: none !important; }
                     [data-ig-browser-sponsored-reel],
                     [data-ig-browser-sponsored-reel] * { visibility: hidden !important; }
                     [data-ig-browser-reel-scrollport] > [data-ig-browser-sponsored-reel]::after {
@@ -56,12 +70,6 @@ internal object PageAdjustments {
                     }
                 """.trimIndent())
             }
-            if (declutter && preferences.modifies(Option.SUGGESTIONS)) {
-                appendLine("""
-                    main aside[aria-label="Suggested for you"],
-                    main aside[aria-label="Suggested accounts"] { display: none !important; }
-                """.trimIndent())
-            }
             if (preferences.modifies(Option.ANIMATION)) {
                 appendLine("""
                     html { scroll-behavior: auto !important; }
@@ -87,12 +95,14 @@ internal object PageAdjustments {
                 };
                 if (document.documentElement) insert();
                 else document.addEventListener('DOMContentLoaded', insert, {once: true});
-                ${if (hidePromotions) tagBottomAppPrompt else ""}
+
             })();
         """.trimIndent()
     }
 
-    private val tagBottomAppPrompt = """
+    val appPromptScript = """
+      (() => {
+        if (!($topInstagramPage) || window.__igBrowserCheckAppPrompt) return;
         if (window.__igBrowserCheckAppPrompt) {
             window.__igBrowserCheckAppPrompt();
             return;
@@ -150,15 +160,28 @@ internal object PageAdjustments {
             }, 250);
         };
         window.__igBrowserCheckAppPrompt = checkPrompt;
-        window.navigation?.addEventListener('currententrychange', event => {
-            if (event.from.url && new URL(event.from.url).pathname === location.pathname) return;
-            checkPrompt();
+        let watching = false;
+        const page = window.__igBrowserPage;
+        const stop = () => {
+            clearTimeout(timer);
+            tagged?.removeAttribute('$APP_PROMPT');
+            tagged = undefined;
+        };
+        page.onChange(settings => {
+            if (settings.promotions) {
+                watching = true;
+                checkPrompt();
+            } else if (watching) {
+                watching = false;
+                stop();
+            }
         });
         document.addEventListener('scrollend', event => {
-            if (!tagged?.isConnected && (event.target === document || event.target === document.scrollingElement)) checkPrompt();
-        }, true);
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', checkPrompt, {once: true});
-        else checkPrompt();
+            if (watching && !tagged?.isConnected &&
+                (event.target === document || event.target === document.scrollingElement)) checkPrompt();
+        }, {capture: true, signal: page.signal});
+        page.onStop(() => { stop(); delete window.__igBrowserCheckAppPrompt; });
+      })();
     """.trimIndent()
 
     val clearStyleScript = """
@@ -173,6 +196,6 @@ internal object PageAdjustments {
             for (const video of document.getElementsByTagName('video')) {
                 if (!video.paused && !video.ended) video.pause();
             }
-        })();
+        })()
     """.trimIndent()
 }

@@ -3,6 +3,10 @@
     if (window.top !== window || window.__igBrowserTabNavigation) return;
     if (!['https://www.instagram.com', 'https://instagram.com'].includes(location.origin)) return;
 
+    const page = window.__igBrowserPage;
+    if (!page) return;
+    const baseEvents = {signal: page.signal};
+    const capture = {capture: true, signal: page.signal};
     const knownTabs = new Set(['/', '/explore/', '/reels/', '/direct/inbox/']);
     const refreshableTabs = new Set(['/', '/explore/', '/reels/']);
     const profilePath = /^\/[a-z0-9._]{1,30}\/$/i;
@@ -18,6 +22,7 @@
     let refreshing = false;
     let tabOrder = [...knownTabs];
     let cachedTabs;
+    let following;
 
     function tabPath(path) {
         return reelPath.test(path) ? '/reels/' : path;
@@ -28,7 +33,7 @@
     }
 
     function tabBounds(link) {
-        if (!link.isConnected || link.origin !== location.origin ||
+        if (!link.isConnected || link.closest('[data-ig-browser-hidden]') || link.origin !== location.origin ||
             (!knownTabs.has(link.pathname) && !profilePath.test(link.pathname))) return null;
         const r = link.getBoundingClientRect();
         const x = r.x + r.width / 2;
@@ -60,14 +65,23 @@
 
     function rememberTabs(tabs) {
         const paths = [...new Set(tabs.map(({link}) => link.pathname))];
-        if (paths.length >= tabOrder.length && [...knownTabs].every(path => paths.includes(path))) tabOrder = paths;
+        const expected = [...knownTabs].filter(path => !page.isHiddenTab?.(path));
+        if (expected.every(path => paths.includes(path))) tabOrder = paths;
+    }
+
+    function followingLink() {
+        return Array.from(document.querySelectorAll('a[href*="variant=following"]')).find(link =>
+            link.origin === location.origin && link.pathname === '/' && link.getClientRects().length &&
+            !link.closest('[inert],[aria-hidden="true"]'));
     }
 
     window.navigation?.addEventListener('navigate', event => {
         if (location.pathname === '/' || event.destination.url.startsWith(location.origin + '/direct/inbox/')) {
             rememberTabs(visibleTabs());
         }
-    });
+        const choice = followingLink();
+        if (choice) following = choice.href;
+    }, baseEvents);
 
     document.addEventListener('click', event => {
         if (!(event.target instanceof Element)) return;
@@ -77,8 +91,21 @@
             rememberTabs(visibleTabs());
         }
         if (!event.isTrusted || event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey ||
-            event.metaKey || event.shiftKey || !refreshableTabs.has(link.pathname) || currentTab() !== link.pathname ||
-            !visibleTabs().some(tab => tab.link === link)) return;
+            event.metaKey || event.shiftKey || !refreshableTabs.has(link.pathname)) return;
+        if (link.pathname === '/' && !link.search && page.settings.following_home &&
+            visibleTabs().some(tab => tab.link === link)) {
+            const choice = followingLink();
+            if (choice) following = choice.href;
+            if (following && following !== location.href) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (choice) choice.click();
+                else location.assign(following);
+                return;
+            }
+            if (following === location.href) return;
+        }
+        if (currentTab() !== link.pathname || !visibleTabs().some(tab => tab.link === link)) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         if (refreshing) return;
@@ -87,14 +114,7 @@
         history.scrollRestoration = 'manual';
         if (location.pathname === link.pathname) location.reload();
         else location.replace(link.href);
-    }, true);
-
-    document.addEventListener('contextmenu', event => {
-        const target = event.target;
-        if (target instanceof Element && !target.closest(editable) && target.closest('a[href],img,video')) {
-            event.preventDefault();
-        }
-    }, true);
+    }, capture);
 
     function historyEntry(matches, earlierOnly = false) {
         const nav = window.navigation;
@@ -148,7 +168,7 @@
                 return;
             }
         }
-        if (token === transition) location.assign(destination);
+        if (token === transition && !page.isHiddenTab?.(destination)) location.assign(destination);
     }
 
     function back() {
@@ -216,9 +236,10 @@
         if (!target || target.closest(excluded) || hasHorizontalContent(target)) return;
         const tabs = visibleTabs();
         rememberTabs(tabs);
-        const index = tabOrder.indexOf(current);
+        const destinations = tabOrder.filter(path => path === current || !page.isHiddenTab?.(path));
+        const index = destinations.indexOf(current);
         if (index < 0) return;
-        const destination = tabOrder[index + (dx < 0 ? 1 : -1)];
+        const destination = destinations[index + (dx < 0 ? 1 : -1)];
         if (!destination) return;
         const next = tabs.find(({link}) => link.pathname === destination)?.link;
         if (next) {
@@ -243,5 +264,18 @@
         document.addEventListener('touchcancel', () => { gesture = undefined; }, options);
     }
 
-    window.__igBrowserTabNavigation = {back, setSwipes, isReels: () => currentTab() === '/reels/'};
+    page.onChange(settings => {
+        setSwipes(!!settings.swipe_tabs);
+        const choice = followingLink();
+        if (choice) following = choice.href;
+    });
+    page.onStop(() => {
+        setSwipes(false);
+        delete window.__igBrowserTabNavigation;
+    });
+    window.__igBrowserTabNavigation = {
+        back,
+        isReels: () => currentTab() === '/reels/',
+        isReelPager: () => /^\/reels(?:\/(?!audio(?:\/|$))[\w-]+)?\/?$/.test(location.pathname)
+    };
 })();
