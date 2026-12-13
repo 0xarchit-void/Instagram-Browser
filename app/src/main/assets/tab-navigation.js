@@ -273,9 +273,25 @@
         setSwipes(false);
         delete window.__igBrowserTabNavigation;
     });
+    // A Reel stays a Reel wherever it is opened from: the Reels tab, a permalink, a post, or the
+    // viewer a shared message opens inside a conversation.
+    const reelArea = node => {
+        const box = node.getBoundingClientRect();
+        return Math.max(0, Math.min(innerWidth, box.right) - Math.max(0, box.left)) *
+            Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top));
+    };
+    const sharedReelVideo = () => {
+        if (!/^\/direct\/t\//.test(location.pathname)) return null;
+        const media = [...document.querySelectorAll('video')].filter(node => node.getClientRects().length && !node.controls);
+        if (!media.length) return null;
+        const best = media.sort((one, two) => reelArea(two) - reelArea(one))[0];
+        return reelArea(best) > innerWidth * innerHeight * .45 ? best : null;
+    };
+
     window.__igBrowserTabNavigation = {
         back,
-        isReels: () => currentTab() === '/reels/',
+        // The tab, a Reel permalink, or the viewer a shared Reel opens in a conversation.
+        isReels: () => currentTab() === '/reels/' || reelPath.test(location.pathname) || !!sharedReelVideo(),
         isReelPager: () => /^\/reels(?:\/(?!audio(?:\/|$))[\w-]+)?\/?$/.test(location.pathname)
     };
 })();

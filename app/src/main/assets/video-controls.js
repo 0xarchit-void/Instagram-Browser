@@ -5,9 +5,11 @@
 
     const editor = 'input,textarea,select,[contenteditable],[role="textbox"]';
     const playerControl = 'button,a[href],[role="button"],[role="link"]';
-    const blockedSurface = '[role="slider"],[role="dialog"],[role="menu"],[aria-modal="true"],[data-ig-browser-player],' + editor;
+    const blockedSurface = '[role="slider"],[data-ig-browser-player],' + editor;
+    const dialogShell = '[role="dialog"],[role="menu"],[aria-modal="true"]';
     const sitePlayer = '[aria-label="Video player" i]';
-    const routeOK = () => /^(?:\/$|\/(?:p|reels?|tv|explore)(?:\/|$)|\/[a-z0-9._]+\/(?:reel|p)\/)/i.test(location.pathname);
+    // A conversation holds shared Reels and other video, so the thread is a player surface too.
+    const routeOK = () => /^(?:\/$|\/(?:p|reels?|tv|explore)(?:\/|$)|\/[a-z0-9._]+\/(?:reel|p)\/|\/direct\/t\/[\w.%-]+\/?)/i.test(location.pathname);
     const storyPath = () => /^\/stories\/[^/]+\/[^/]+\/?$/.test(location.pathname);
     const speedSteps = [.5, .75, 1, 1.25, 1.5, 1.75, 2];
     const reelLayout = () => window.__igBrowserReelLayout;
@@ -79,13 +81,27 @@
             Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top) < 90) return false;
         const hits = document.elementsFromPoint(x, y);
         const top = hits[0];
-        if (!top || top.closest('[role="dialog"],[aria-modal="true"],[role="menu"]')) return false;
+        // A covering dialog hides the Reel, unless the Reel is open inside it.
+        const shell = top?.closest(dialogShell);
+        if (!top || shell && !shell.contains(video)) return false;
         if (card) return layout.isCurrent(card) && card.contains(top);
         if (hits.slice(0, 10).includes(video) || top.closest(sitePlayer)?.contains(video)) return true;
         // Instagram's tap layer can cover the picture while the player is still the surface.
         const box = top.getBoundingClientRect();
-        return top !== video && video.parentElement?.contains(top) &&
+        return top !== video && (video.parentElement?.contains(top) || sharesSurface(video, top)) &&
             box.width >= rect.width * .8 && box.height >= rect.height * .8;
+    }
+
+    // A Reel opened from a shared message puts Instagram's tap layer beside the video rather than
+    // inside it, so the two share a surface ancestor instead of a parent-child link.
+    function sharesSurface(video, node) {
+        for (let scope = video.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
+            if (!scope.contains(node)) continue;
+            const box = scope.getBoundingClientRect();
+            const frame = video.getBoundingClientRect();
+            return box.width >= frame.width * .8 && box.height >= frame.height * .8;
+        }
+        return false;
     }
 
     function visibleArea(video) {
@@ -1030,7 +1046,13 @@
     }
 
     function videoSurface(element, x, y) {
-        if (element.closest(blockedSurface)) return null;
+        // A dialog or menu covers the player surface, unless the Reel itself opens inside that
+        // dialog the way a Reel shared in a message does.
+        const shell = element.closest(dialogShell);
+        if (shell) {
+            const inside = videoUnder(x, y, element);
+            if (!inside || !shell.contains(inside)) return null;
+        } else if (element.closest(blockedSurface)) return null;
         if (page.reelView?.active) return element === page.reelView.video ? element : null;
         const layout = reelLayout();
         const stack = document.elementsFromPoint(x, y);
@@ -1044,7 +1066,8 @@
         const bounds = video.getBoundingClientRect();
         if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null;
         const surface = layout?.cardFor(video) || video.closest(sitePlayer) || video.parentElement;
-        if (!stack.includes(video) && !surface?.contains(element)) return null;
+        // The tap layer beside the video still counts as the video's own surface.
+        if (!stack.includes(video) && !surface?.contains(element) && !sharesSurface(video, element)) return null;
         const button = element.closest(playerControl);
         if (!button) return video;
         const label = (button.getAttribute('aria-label') || button.getAttribute('title') ||

@@ -387,7 +387,10 @@ internal class BrowserSession(
         }
         if (preferences[Option.PROMOTIONS] && preferences[Option.DECLUTTER]) add("app-prompt")
         val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.FAST_HOLD, Option.NO_DOUBLE_LIKE)
-        val mediaRoute = route == null || reels || route in setOf("p", "tv", "explore") || parts.getOrNull(1) == "p"
+        // A conversation carries shared Reels and other video, so its thread is a player surface.
+        val sharedReels = route == "direct" && parts.getOrNull(1) == "t"
+        val mediaRoute = route == null || reels || sharedReels || route in setOf("p", "tv", "explore") ||
+            parts.getOrNull(1) == "p"
         val usesVideoTools = InstagramLinks.isReel(page.uri) || mediaRoute && videoOptions.any { preferences[it] } ||
             route == null && preferences[Option.NO_AUTOPLAY] ||
             reels && preferences[Option.REEL_COUNTER] ||
