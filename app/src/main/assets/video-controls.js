@@ -292,7 +292,7 @@
             [data-ig-browser-player] {
                 display:flex; flex-direction:column; width:100%; box-sizing:border-box;
                 color:#fff; font:12px/1.1 system-ui,sans-serif; pointer-events:none;
-                text-shadow:0 1px 2px #0009;
+                text-shadow:0 1px 2px #0009; margin-block-start:3px;
             }
             /* Fallback placement over the video when no Reel info column exists. */
             [data-ig-browser-player][data-overlay] {
@@ -315,7 +315,7 @@
             [data-ig-browser-player] button[aria-pressed="false"] svg { opacity:.52; }
             [data-ig-browser-player] [data-player-row] { display:flex; align-items:center; gap:1px; }
             [data-ig-browser-player] [data-player-time] {
-                margin-inline:3px auto 2px; white-space:nowrap; font-size:11px;
+                margin-inline:3px auto 2px; white-space:nowrap; font-size:11px; min-width:66px;
                 font-variant-numeric:tabular-nums; color:#ffffffdb;
             }
             [data-ig-browser-player] [data-player-value] {
@@ -537,19 +537,23 @@
         update();
     }
     // Instagram pauses its player with deferred work that can land after a hold release and undo
-    // the resume. One bounded retry keeps the release resuming without fighting the site.
+    // the resume. A few spaced retries restore playback without fighting the site for long.
     function guardResume(video, heldTime) {
         const startedAt = performance.now();
+        let last = 0;
+        let attempts = 0;
         const revive = event => {
-            if (revive.done || event?.isTrusted === false) return;
+            if (event?.isTrusted === false) return;
             if (!video.isConnected || video.ended || !video.paused) return;
             // A fresh press or a different Reel means the user moved on.
             if (performance.now() - gestureAt < 60 || Math.abs(video.currentTime - heldTime) > 8) return;
-            if (performance.now() - startedAt > 1500) return;
-            revive.done = true;
+            const now = performance.now();
+            if (attempts >= 3 || now - startedAt > 2600 || now - last < 260) return;
+            attempts++;
+            last = now;
             void video.play().catch(() => {});
         };
-        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(1500)});
+        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(2600)});
     }
 
     function restoreHold() {
@@ -558,15 +562,19 @@
         speedBadge?.remove();
         if (!current) return;
         cancelAnimationFrame(current.frame);
+        cancelAnimationFrame(current.speedFrame);
         current.events.abort();
         const video = current.video;
         const same = video.isConnected && video.currentSrc === current.source && current.href === location.href;
         if (!current.active || !same) return;
+        // Instagram can leave the player frozen at a zero rate; undo that before anything else.
+        if (video.playbackRate === 0) video.playbackRate = current.rate;
         if (current.kind === 'speed') {
             if (video.playbackRate === 2) video.playbackRate = current.rate;
-            // The hold started playback on a paused Reel; keep it running at the chosen rate.
-            if (!document.hidden && !blocked && !video.ended && video.paused) {
-                void video.play().catch(() => {});
+            // The hold plays at 2x, so normal playback continues at the previous rate on release.
+            if (!document.hidden && !blocked && !video.ended) {
+                if (video.paused) void video.play().catch(() => {});
+                guardResume(video, current.time);
             }
         } else if (current.kind === 'pause' && current.resume && !document.hidden && !blocked && !video.ended) {
             // Resuming from the held frame keeps playback continuous.
@@ -959,23 +967,30 @@
                 video.addEventListener('play', () => {
                     if (hold === candidate) video.pause();
                 }, {signal: events.signal});
+                if (video.playbackRate === 0) video.playbackRate = candidate.rate;
                 if (!video.paused) video.pause();
                 return;
             }
             if (video.ended) return restoreHold();
-            candidate.rate = video.playbackRate;
+            // Keep the rate captured at the press; a zero means Instagram already froze it.
+            if (video.playbackRate > 0) candidate.rate = video.playbackRate;
             candidate.active = true;
-            if (video.playbackRate !== 2) video.playbackRate = 2;
-            video.addEventListener('ratechange', () => {
-                if (isCurrent() && video.playbackRate !== 2) video.playbackRate = 2;
-            }, {signal: events.signal});
-            // Instagram buys the pause with deferred work that lands during the hold and again on
-            // release. Keep this video playing for the whole press instead of letting it win.
-            video.addEventListener('pause', event => {
-                if (!isCurrent() || video.ended || !event.isTrusted || !surfaceVisible()) return;
-                if (video.paused) void video.play().catch(() => {});
-            }, {signal: events.signal});
-            if (video.paused) void video.play().catch(() => {});
+            // Instagram buys its pause with deferred work that lands during and after the press, and
+            // it can freeze a held Reel by writing a zero rate. The hold keeps its own state on
+            // frames, so the reel really plays at 2x for the whole press.
+            const keepSpeed = () => {
+                if (hold !== candidate || !isCurrent()) return;
+                if (video.playbackRate !== 2) video.playbackRate = 2;
+                // Instagram queues a pause for the press; re-play at most every 260ms so the
+                // 2x playback holds for the whole press without stuttering against it.
+                if (video.paused && !video.ended && surfaceVisible() &&
+                    performance.now() - (candidate.lastPlay || 0) > 260) {
+                    candidate.lastPlay = performance.now();
+                    void video.play().catch(() => {});
+                }
+                candidate.speedFrame = requestAnimationFrame(keepSpeed);
+            };
+            candidate.speedFrame = requestAnimationFrame(keepSpeed);
             showSpeedBadge(video);
         }
         function finish(event) {
