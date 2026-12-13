@@ -320,11 +320,13 @@
             [data-ig-browser-player] [data-player-utility] button:last-child { margin-inline-start:auto; }
             [data-ig-browser-player][data-collapsed] input[type="range"],
             [data-ig-browser-player][data-collapsed] [data-player-row] { display:none; }
-            [data-ig-browser-player][data-clean] [data-player-utility] { margin-inline-start:0; }
             [data-ig-browser-player][data-clean] {
-                position:fixed; z-index:2147483000; left:50%; bottom:14px; transform:translateX(-50%);
+                position:fixed; z-index:2147483000; left:50%; bottom:76px; transform:translateX(-50%);
                 width:auto; padding:0 4px;
             }
+            /* In clean view only the eye remains, and it sits where Instagram's Like button was. */
+            [data-ig-browser-player][data-clean] [data-player-utility] { transform:none; }
+            [data-ig-browser-player][data-clean] [data-player-utility] button:last-child { display:none; }
             [data-ig-browser-player][data-clean] input[type="range"],
             [data-ig-browser-player][data-clean] [data-player-row] { display:none; }
             [data-ig-browser-player] button {
@@ -497,9 +499,31 @@
         return node && node !== card ? node : null;
     }
 
+    // The eye takes the place of Instagram's Like button, so a mis-tap in the action column
+    // restores the interface instead of acting on the Reel.
+    function placeEye(card) {
+        const like = [...card.querySelectorAll('[role="button"],button')].find(node =>
+            /^like\b|^unlike\b/i.test(named(node)) && node.getBoundingClientRect().width > 12);
+        const box = like ? like.getBoundingClientRect() : reelActionColumn(card)?.getBoundingClientRect();
+        if (!box || !box.width) {
+            // Nothing to swap with; the eye floats clear of the system gesture area instead.
+            bar.style.left = '';
+            bar.style.top = '';
+            bar.style.bottom = '';
+            return;
+        }
+        bar.style.left = Math.round(box.left + box.width / 2 - 17) + 'px';
+        bar.style.top = Math.round(box.top) + 'px';
+        bar.style.bottom = 'auto';
+    }
+
+    // Idempotent: re-hiding the same nodes on every media event would flash Instagram's chrome
+    // back into view between the restore and the hide.
     function hideChrome(card) {
+        const next = [reelInfoColumn(target), reelActionColumn(card)].filter(Boolean);
+        if (next.length === hiddenChrome.length && next.every((node, index) => node === hiddenChrome[index])) return;
         restoreChrome();
-        hiddenChrome = [reelInfoColumn(target), reelActionColumn(card)].filter(Boolean);
+        hiddenChrome = next;
         for (const node of hiddenChrome) node.style.display = 'none';
     }
 
@@ -530,6 +554,7 @@
         columnHeight = undefined;
         document.body?.append(bar);
         hideChrome(card);
+        placeEye(card);
     }
 
     function setCollapsed(value) {
@@ -616,18 +641,25 @@
         if (!bar) makeBar();
         if (cleanView) {
             // The bar floats over the video and Instagram's chrome stays hidden for this Reel.
-            if (bar.parentElement !== document.body) {
+            const card = reelLayout()?.cardFor(target);
+            if (bar.parentElement !== document.body && card) {
                 playerHost = undefined;
                 columnHeight = undefined;
                 document.body?.append(bar);
             }
-            hideChrome(reelLayout()?.cardFor(target));
+            if (card) {
+                hideChrome(card);
+                placeEye(card);
+            }
             update();
             return;
         }
         if (bar.hasAttribute('data-clean')) {
             bar.removeAttribute('data-clean');
             bar.style.removeProperty('--ig-video-inset');
+            bar.style.left = '';
+            bar.style.top = '';
+            bar.style.bottom = '';
         }
         const column = reelInfoColumn(target);
         const host = column || (!nativeSeek(target) && visible(target) ? findPlayerHost(target) : null);
@@ -642,8 +674,10 @@
             // Instagram re-renders this column and can drop our row; watch and restore it.
             columnObserver?.disconnect();
             columnObserver = new MutationObserver(() => {
-                if (!bar || bar.isConnected || cleanView || blocked || !target) return;
-                if (reelLayout()?.cardFor(target)) showBar();
+                if (!bar || bar.isConnected || cleanView || blocked) return;
+                // The Reel can change while the row is detached; retarget before re-attaching.
+                if (!target || !reelLayout()?.cardFor(target)) scheduleScan();
+                else showBar();
             });
             columnObserver.observe(host, {childList: true});
             if (column) {
@@ -691,7 +725,6 @@
         speedBadge?.remove();
         if (!current) return;
         cancelAnimationFrame(current.frame);
-        cancelAnimationFrame(current.speedFrame);
         current.events.abort();
         const video = current.video;
         const same = video.isConnected && video.currentSrc === current.source && current.href === location.href;
@@ -713,6 +746,10 @@
             if (video.paused) void video.play().catch(() => {});
             guardResume(video, current.time);
         }
+        // Whatever the hold left hidden or detached comes back with the release.
+        setCollapsed(false);
+        showBar();
+        update();
     }
 
     function heldAt(x, y) {
@@ -1104,22 +1141,19 @@
             // Keep the rate captured at the press; a zero means Instagram already froze it.
             if (video.playbackRate > 0) candidate.rate = video.playbackRate;
             candidate.active = true;
-            // Instagram buys its pause with deferred work that lands during and after the press, and
-            // it can freeze a held Reel by writing a zero rate. The hold keeps its own state on
-            // frames, so the reel really plays at 2x for the whole press.
-            const keepSpeed = () => {
-                if (hold !== candidate || !isCurrent()) return;
-                if (video.playbackRate !== 2) video.playbackRate = 2;
-                // Instagram queues a pause for the press; re-play at most every 260ms so the
-                // 2x playback holds for the whole press without stuttering against it.
-                if (video.paused && !video.ended && surfaceVisible() &&
-                    performance.now() - (candidate.lastPlay || 0) > 260) {
-                    candidate.lastPlay = performance.now();
-                    void video.play().catch(() => {});
-                }
-                candidate.speedFrame = requestAnimationFrame(keepSpeed);
-            };
-            candidate.speedFrame = requestAnimationFrame(keepSpeed);
+            // The rate is written once here. Instagram can freeze a held Reel by writing a zero
+            // rate with deferred work, so the hold answers that discrete change on the event
+            // rather than rewriting the rate every frame, which glitched audio and stuttered.
+            video.addEventListener('ratechange', () => {
+                if (isCurrent() && video.playbackRate === 0) video.playbackRate = 2;
+            }, {signal: events.signal});
+            if (video.playbackRate !== 2) video.playbackRate = 2;
+            video.addEventListener('pause', event => {
+                if (!isCurrent() || video.ended || !event.isTrusted || !surfaceVisible()) return;
+                // Instagram queues a pause for the press; the held reel keeps playing.
+                if (video.paused) void video.play().catch(() => {});
+            }, {signal: events.signal});
+            if (video.paused) void video.play().catch(() => {});
             showSpeedBadge(video);
         }
         function finish(event) {

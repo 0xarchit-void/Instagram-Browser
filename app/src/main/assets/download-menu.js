@@ -9,10 +9,11 @@
     const media = 'img,video,audio';
     const posts = 'article,[role="article"]';
     const maxItems = 20;
-    const moreLabels = new Set(['more', 'more options', 'post options', 'reel options', 'story options', 'options']);
+    // Instagram's story viewer labels its options button "Menu"; the rest of the site uses "More".
+    const moreLabels = new Set(['more', 'more options', 'post options', 'reel options', 'story options', 'options', 'menu']);
     const postActions = new Set([
-        'report', 'copy link', 'copy profile url', 'copy profile link', 'go to post',
-        'about this account', 'embed', 'save', 'unsave', 'share this profile', 'copy story link'
+        'report', 'report inappropriate', 'report this story', 'copy link', 'copy profile url', 'copy profile link',
+        'go to post', 'about this account', 'embed', 'save', 'unsave', 'share this profile', 'copy story link'
     ]);
     const actionLabels = {
         Image: 'Download post image',
@@ -50,7 +51,16 @@
         const article = control.closest(posts);
         if (article) return article;
         const videoPage = /^\/(?:reels?|stories)(?:\/|$)/.test(location.pathname);
-        if (storyRoute()) return control.closest('[role="dialog"],main,[role="main"]');
+        // The story viewer is a full-screen overlay without the main landmark.
+        if (storyRoute()) {
+            const landmark = control.closest('[role="dialog"],main,[role="main"]');
+            if (landmark) return landmark;
+            for (let node = control.parentElement; node && node !== document.body; node = node.parentElement) {
+                const box = node.getBoundingClientRect();
+                if (box.width >= innerWidth * .9 && box.height >= innerHeight * .9) return node;
+            }
+            return null;
+        }
         if (directRoute()) return null;
         const onPermalink = Boolean(permalinkKey(location.href));
         let imageScope = null;
@@ -894,7 +904,11 @@
         if (nativeDownload) items.clear();
         let resolving = false;
         for (const type of items) {
-            const label = type === 'Choose files' ? 'Choose files…' : actionLabels[type] || 'Download media';
+            // Stories read better as "story" media than "post" media.
+            const storyWords = {Image: 'Download story image', 'Cover image': 'Download story cover image',
+                Video: 'Download story video', Audio: 'Download story audio', 'Profile picture': 'Download profile picture'};
+            const label = type === 'Choose files' ? 'Choose files…' :
+                (storyRoute() ? storyWords[type] : null) || actionLabels[type] || 'Download media';
             const row = makeRow(type, label);
             row.addEventListener('click', async event => {
                 if (!event.isTrusted || resolving) return;

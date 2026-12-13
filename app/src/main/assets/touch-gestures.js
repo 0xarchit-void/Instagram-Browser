@@ -23,6 +23,8 @@
     const attachmentControl = /^(?:(?:open|view|play|pause|watch) (?:this |the )?)?(?:shared |attached )?(?:photo|image|video|reel|post|story|attachment|voice (?:message|note)|audio|gif|sticker)(?:\b.*)?$/i;
     const reelMenuLabel = /^(?:more|more options|reel options|post options|options)$/i;
     const shareLabel = /^share\b/i;
+    // The story viewer calls its options button "Menu".
+    const storyMenuLabel = /^(?:menu|more options|story options|options)$/i;
     let listeners;
     let route;
     let gesture;
@@ -274,7 +276,7 @@
         if (!media || !visible(media)) return null;
         const container = media.closest('[role="dialog"],main,[role="main"]') || media.parentElement;
         if (!container || container === document.body) return null;
-        const more = officialControl(container, reelMenuLabel);
+        const more = officialControl(container, storyMenuLabel);
         return {media, more, container, source: media.currentSrc || media.src};
     }
 
@@ -383,14 +385,14 @@
                 (story.media.currentSrc || story.media.src) !== story.source) return;
             const top = document.elementFromPoint(current.x, current.y);
             if (!story.container.contains(top) || top.closest(dialog)) return;
-            // The story viewer has no options menu on the web; open the download sheet directly.
+            // The story viewer's own menu carries the download row, so open it like a tap would.
             try { navigator.vibrate?.(12); } catch (_) {}
-            if (!window.__igBrowserDownloadMenu?.storyMenu(story.media)) {
-                const more = officialControl(story.container, reelMenuLabel);
-                if (more) {
-                    window.__igBrowserDownloadMenu?.watchOptions(more);
-                    more.click();
-                }
+            const menu = story.more || officialControl(story.container, storyMenuLabel);
+            if (menu) {
+                window.__igBrowserDownloadMenu?.watchOptions(menu);
+                menu.click();
+            } else if (window.__igBrowserDownloadMenu?.storyMenu(story.media)) {
+                // No menu on this surface; hand the story media straight to the download sheet.
             }
             finishGesture(current);
             return;
