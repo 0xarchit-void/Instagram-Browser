@@ -158,9 +158,105 @@
         return null;
     }
 
+    // Swipe-to-reply tracking. The bubble follows the finger with resistance, a reply cue fades in,
+    // and everything springs back when the gesture ends. Instagram's own Reply control does the work.
+    const replyThreshold = 46;
+    const cueIcon = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" ' +
+        'stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round">' +
+        '<path d="M9 15 4 10l5-5"/><path d="M4 10h8a7 7 0 0 1 7 7v3"/></svg>';
+    let cue;
+    let cueStyle;
+
+    function installCueStyle() {
+        if (cueStyle?.isConnected) return;
+        cueStyle = document.createElement('style');
+        cueStyle.textContent = `
+            [data-ig-browser-reply-cue] {
+                position:fixed; z-index:2147483000; width:26px; height:26px; display:grid; place-items:center;
+                color:#fff; pointer-events:none; opacity:0; will-change:opacity,transform;
+                filter:drop-shadow(0 1px 2px #0007);
+            }
+            [data-ig-browser-reply-cue] svg { width:22px; height:22px; }
+        `;
+        (document.head || document.documentElement).append(cueStyle);
+    }
+
+    function dropCue() {
+        if (!cue) return;
+        cue.style.opacity = '0';
+        const node = cue;
+        cue = undefined;
+        setTimeout(() => node.remove(), 140);
+    }
+
+    function showCue(row, forward) {
+        if (cue) return;
+        const box = row.getBoundingClientRect();
+        if (!box.width) return;
+        cue = document.createElement('div');
+        cue.setAttribute('data-ig-browser-reply-cue', '');
+        cue.innerHTML = cueIcon;
+        cue.style.left = Math.round(forward ? box.left + 6 : box.right - 32) + 'px';
+        cue.style.top = Math.round(box.top + box.height / 2 - 13) + 'px';
+        document.body?.append(cue);
+    }
+
+    function springBack(surface, done) {
+        if (!surface) return done?.();
+        const settle = () => {
+            surface.style.transition = '';
+            surface.style.transform = '';
+            done?.();
+        };
+        surface.style.transition = 'transform .17s cubic-bezier(.2,.8,.2,1)';
+        surface.style.transform = 'translate3d(0,0,0)';
+        setTimeout(settle, 180);
+    }
+
+    function trackReply(current, shift) {
+        const surface = current.surface;
+        const forward = shift >= 0;
+        if (!surface?.isConnected || !shift) return;
+        const reach = Math.abs(shift);
+        if (!current.tracking) {
+            current.tracking = true;
+            surface.style.transition = 'none';
+            installCueStyle();
+            showCue(current.message.row, forward);
+        }
+        // Resistance past the threshold keeps the motion smooth and predictable.
+        const move = reach <= replyThreshold ? reach * .62 : replyThreshold * .62 + (reach - replyThreshold) * .16;
+        current.shift = shift;
+        surface.style.transform = 'translate3d(' + (forward ? move : -move).toFixed(1) + 'px,0,0)';
+        if (cue) {
+            const progress = Math.min(1, reach / replyThreshold);
+            cue.style.opacity = String(progress * .9);
+            cue.style.transform = 'scale(' + (.8 + progress * .35).toFixed(2) + ')';
+        }
+        if (!current.armed && reach >= replyThreshold) {
+            current.armed = true;
+            // A short tick marks the point where releasing would reply.
+            try { navigator.vibrate?.(12); } catch (_) {}
+        }
+    }
+
+    function releaseReply(current, done) {
+        dropCue();
+        const surface = current.surface;
+        current.tracking = false;
+        if (surface?.isConnected) springBack(surface, done);
+        else done?.();
+        current.surface = undefined;
+    }
+
     function cancelGesture() {
         clearTimeout(gesture?.hold);
-        window.removeEventListener('touchmove', move, true);
+        if (gesture?.tracking || gesture?.surface?.isConnected) {
+            dropCue();
+            if (gesture.surface?.isConnected) springBack(gesture.surface);
+            gesture.tracking = false;
+            gesture.surface = undefined;
+        }
         gesture = undefined;
     }
 
@@ -278,7 +374,8 @@
         const message = isThread() ? messageSurface(element, x, y) : null;
         const reel = isReel() ? reelSurface(element, x, y) : null;
         if (!message && !reel) return;
-        gesture = {x, y, time: event.timeStamp, id: touch.identifier, message, reel};
+        gesture = {x, y, time: event.timeStamp, id: touch.identifier, message, reel,
+            surface: message?.content};
         const current = gesture;
         window.addEventListener('touchmove', move, message ? swipeCapture : {capture: true, passive: true});
         current.hold = setTimeout(() => hold(current), 410);
@@ -297,29 +394,50 @@
             clearTimeout(gesture.hold);
             cancelRequest();
         }
-        if (dy > 16 && dy >= dx * .8) cancelGesture();
-        else if (gesture.message && dx >= 8 && dx >= dy * 1.65 && event.cancelable) event.preventDefault();
+        if (dy > 16 && dy >= dx * .8) {
+            cancelGesture();
+            return;
+        }
+        if (!gesture.message) return;
+        const shift = touch.clientX - gesture.x;
+        if (!gesture.tracking && (dx < 8 || dx < dy * 1.65)) return;
+        if (event.cancelable) event.preventDefault();
+        trackReply(gesture, shift);
     }
 
     function end(event) {
         const current = gesture;
         cancelGesture();
+        const replySet = current?.message && current.tracking;
         if (!event.isTrusted || !current?.message || event.touches.length ||
-            event.timeStamp - current.time > 1400 || !available()) return;
+            event.timeStamp - current.time > 1400 || !available()) {
+            if (replySet) releaseReply(current);
+            return;
+        }
         const touch = Array.from(event.changedTouches).find(point => point.identifier === current.id);
         if (!touch) return;
-        const dx = Math.abs(touch.clientX - current.x);
+        const shift = touch.clientX - current.x;
+        const reach = Math.abs(shift);
         const dy = Math.abs(touch.clientY - current.y);
-        if (dx < 44 || dx < dy * 1.65 || !validMessage(current.message)) return;
+        // A tracked drag replies past its threshold; a fast flick replies with the legacy reach.
+        const shouldReply = dy <= reach * .7 &&
+            reach >= (current.tracking ? replyThreshold : 44);
+        if (!shouldReply) {
+            if (replySet) releaseReply(current);
+            return;
+        }
         // Let Instagram's own touch handlers finish before using its Reply control.
         if (event.cancelable) event.preventDefault();
         current.end = {x: touch.clientX, y: touch.clientY};
         finishGesture(current);
-        const pending = {timer: setTimeout(() => {
-            if (request === pending) openMessageAction(current.message, 'reply', current);
-        }, 0)};
-        cancelRequest();
-        request = pending;
+        // Spring the bubble home first, then hand the message to Instagram's own Reply control.
+        releaseReply(current, () => {
+            const pending = {timer: setTimeout(() => {
+                if (request === pending) openMessageAction(current.message, 'reply', current);
+            }, 0)};
+            cancelRequest();
+            request = pending;
+        });
     }
 
     function ownedPress(x, y) {

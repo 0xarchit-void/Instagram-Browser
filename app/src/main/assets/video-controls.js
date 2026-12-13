@@ -21,20 +21,17 @@
     let before;
     let bar;
     let seek;
-    let seekPreview;
     let play;
     let rateButton;
     let sound;
     let repeat;
     let time;
+    let volume;
     let playerHost;
     let playerStyle;
-    let controlsButton;
     let playerRow;
-    let optionsMenu;
-    let settingsButton;
-    let volume;
-    let hideControls;
+    let volumeHint;
+    let columnHeight;
     let storyHold;
     let scrubbing = false;
     let seekPointer;
@@ -132,9 +129,8 @@
         pause: '<path fill="currentColor" stroke="none" d="M7 5h4v14H7zm6 0h4v14h-4z"/>',
         sound: '<path d="M4 9v6h4l4 4V5L8 9zm12-1a6 6 0 0 1 0 8m2.5-10.5a9 9 0 0 1 0 13"/>',
         mute: '<path d="M4 9v6h4l4 4V5L8 9zm12 1 5 5m0-5-5 5"/>',
-        controls: '<path d="M4 7h5m4 0h7M4 12h11m4 0h1M4 17h2m4 0h10"/>'+
-            '<circle cx="11" cy="7" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="8" cy="17" r="2"/>',
-        more: '<path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3"/>'
+        repeat: '<path d="M17 2.5 21 6.5 17 10.5"/><path d="M3 12.5V11a4 4 0 0 1 4-4h14"/>' +
+            '<path d="M7 21.5 3 17.5 7 13.5"/><path d="M21 11.5V13a4 4 0 0 1-4 4H3"/>'
     };
 
     function setIcon(node, name, label) {
@@ -157,8 +153,7 @@
         }
         if (Number(seek.max) !== duration) seek.max = String(duration);
         if (!scrubbing && Math.abs(seek.valueAsNumber - position) >= .05) seek.valueAsNumber = position;
-        if (scrubbing) caption(seekPreview, elapsed(position));
-        if (!playerRow.hidden) caption(time, elapsed(position) + ' / ' + elapsed(duration));
+        caption(time, elapsed(position) + ' / ' + elapsed(duration));
     }
 
     function scheduleProgress() {
@@ -173,12 +168,13 @@
         if (!bar?.isConnected || !target) return;
         seek.disabled = target.seekable.length === 0 || !Number.isFinite(target.duration) || target.duration <= 0;
         updateProgress();
-        if (playerRow.hidden) return;
         setIcon(play, target.paused ? 'play' : 'pause', target.paused ? 'Play' : 'Pause');
         setIcon(sound, target.muted ? 'mute' : 'sound', target.muted ? 'Unmute' : 'Mute');
-        caption(rateButton, 'Speed · ' + target.playbackRate + '×');
-        caption(volume, 'Volume · ' + Math.round(target.volume * 100) + '%');
-        caption(repeat, target.loop ? 'Repeat · On' : 'Repeat · Off');
+        caption(rateButton, target.playbackRate + '×');
+        rateButton.setAttribute('aria-label', 'Video playback speed · ' + target.playbackRate + '×');
+        caption(volume, Math.round(target.volume * 100) + '%');
+        if (volumeHint) volume.setAttribute('title', volumeHint);
+        setIcon(repeat, 'repeat', target.loop ? 'Repeat · On' : 'Repeat · Off');
         if (repeat.getAttribute('aria-pressed') !== String(target.loop)) repeat.setAttribute('aria-pressed', String(target.loop));
     }
 
@@ -189,6 +185,13 @@
         }));
     }
 
+    // The story hold button keeps its own pill styling; it is not a player control.
+    function makeStoryButton(name, action) {
+        const button = makeButton(name, action);
+        button.setAttribute('data-player-story-hold', '');
+        return button;
+    }
+
     function makeButton(name, action, icon) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -196,10 +199,17 @@
         if (icon) setIcon(button, icon, name);
         else button.textContent = name;
         activate(button, action);
-        if (!icon && name === 'Hold story') Object.assign(button.style, {
-            minHeight: '44px', padding: '4px 8px', color: 'inherit', background: '#252a31',
-            border: 'none', borderRadius: '6px', fontSize: 'inherit', whiteSpace: 'nowrap'
-        });
+        return button;
+    }
+
+    // A compact text control for values such as the speed and volume levels.
+    function makeValue(name, action, text) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.setAttribute('data-player-value', '');
+        button.setAttribute('aria-label', name);
+        button.textContent = text;
+        activate(button, action);
         return button;
     }
 
@@ -280,58 +290,56 @@
         playerStyle.textContent = `
             [data-ig-browser-video-host] { position: relative !important; }
             [data-ig-browser-player] {
+                display:flex; flex-direction:column; width:100%; box-sizing:border-box;
+                color:#fff; font:12px/1.1 system-ui,sans-serif; pointer-events:none;
+                text-shadow:0 1px 2px #0009;
+            }
+            /* Fallback placement over the video when no Reel info column exists. */
+            [data-ig-browser-player][data-overlay] {
                 position:absolute; z-index:4; inset-inline:10px; bottom:var(--ig-video-inset, 0px);
-                color:#fff; font:13px system-ui,sans-serif; pointer-events:none; isolation:isolate;
-                text-shadow:0 1px 3px #000c; padding:0 3px;
+                width:auto; padding:0 3px; isolation:isolate;
             }
-            [data-ig-browser-player][data-reel] { inset-inline-end:58px; }
-            [data-ig-browser-player][data-expanded] {
-                background:linear-gradient(0deg,#000a, #0005 78%, transparent); border-radius:12px;
-            }
+            [data-ig-browser-player][data-overlay][data-reel] { inset-inline-end:58px; }
             [data-ig-browser-player] [hidden] { display:none !important; }
             [data-ig-browser-player] button {
-                display:inline-grid; place-items:center; width:44px; height:44px; padding:0; color:inherit;
-                pointer-events:auto; border:0; background:transparent; border-radius:50%; cursor:pointer;
+                display:inline-grid; place-items:center; width:34px; height:34px; padding:0; color:inherit;
+                pointer-events:auto; border:0; background:transparent; border-radius:17px; cursor:pointer;
                 margin:0; touch-action:manipulation; text-shadow:inherit; -webkit-tap-highlight-color:transparent;
-                -webkit-user-select:none; user-select:none; -webkit-appearance:none;
+                -webkit-user-select:none; user-select:none; -webkit-appearance:none; font:inherit; color:inherit;
             }
-            [data-ig-browser-player] button:active { background:#ffffff24; }
+            [data-ig-browser-player] button:active { background:#ffffff2b; }
             [data-ig-browser-player] button:focus-visible, [data-ig-browser-player] input:focus-visible {
-                outline:2px solid #fff; outline-offset:-3px;
+                outline:2px solid #ffffffb0; outline-offset:-2px;
             }
-            [data-ig-browser-player] button svg { width:21px; height:21px; }
-            [data-ig-browser-player] [data-player-controls-toggle] { display:grid; margin-inline-start:auto; position:relative; }
-            [data-ig-browser-player] [data-player-controls-toggle]::before {
-                content:""; position:absolute; inset:6px; background:#16161699; border-radius:50%; z-index:-1;
-            }
-            [data-ig-browser-player] [data-player-row] { display:flex; align-items:center; }
+            [data-ig-browser-player] button svg { width:19px; height:19px; }
+            [data-ig-browser-player] button[aria-pressed="false"] svg { opacity:.52; }
+            [data-ig-browser-player] [data-player-row] { display:flex; align-items:center; gap:1px; }
             [data-ig-browser-player] [data-player-time] {
-                margin-inline-end:auto; white-space:nowrap; font-size:11px; font-variant-numeric:tabular-nums;
+                margin-inline:3px auto 2px; white-space:nowrap; font-size:11px;
+                font-variant-numeric:tabular-nums; color:#ffffffdb;
+            }
+            [data-ig-browser-player] [data-player-value] {
+                display:inline-grid; place-items:center; width:auto; min-width:32px; height:34px;
+                padding:0 7px; border-radius:17px; font-variant-numeric:tabular-nums;
             }
             [data-ig-browser-player] input[type="range"] {
                 display:block; appearance:none; background:transparent; pointer-events:none; touch-action:none;
-                box-sizing:border-box; margin:0; padding:0; width:100%; height:26px; cursor:pointer;
+                box-sizing:border-box; margin:0; padding:0; width:100%; height:15px; cursor:pointer;
             }
             [data-ig-browser-player] input[type="range"]:enabled { pointer-events:auto; }
-            [data-ig-browser-player] [data-player-seek-preview] {
-                position:absolute; bottom:25px; left:50%; transform:translateX(-50%);
-                padding:4px 8px; border-radius:12px; color:#fff; background:#171717d9;
-                font-variant-numeric:tabular-nums; pointer-events:none;
-            }
             [data-ig-browser-player] input[type="range"]::-webkit-slider-runnable-track {
-                height:2px; border-radius:2px; background:linear-gradient(to right,
-                    #fff 0 var(--ig-video-played, 0%), #fff5 var(--ig-video-played, 0%) 100%);
+                height:2px; border-radius:1px; background:linear-gradient(to right,
+                    #fff 0 var(--ig-video-played, 0%), #ffffff40 var(--ig-video-played, 0%) 100%);
             }
             [data-ig-browser-player] input[type="range"]::-webkit-slider-thumb {
-                appearance:none; width:9px; height:9px; border-radius:50%; margin-top:-3.5px; background:#fff;
+                appearance:none; width:10px; height:10px; border-radius:50%; margin-top:-4px; background:#fff;
             }
-            [data-ig-browser-player] input[type="range"]:disabled { opacity:.44; pointer-events:none; }
-            [data-ig-browser-player] [data-ig-browser-video-menu] {
-                position:absolute; bottom:100%; inset-inline-end:2px; background:#141414e6;
-                border:1px solid #fff2; border-radius:12px; min-width:132px; padding:3px; pointer-events:auto;
-            }
-            [data-ig-browser-player] [data-ig-browser-video-menu] button {
-                display:flex; justify-content:flex-start; width:100%; padding:0 12px; border-radius:8px; text-align:start;
+            [data-ig-browser-player] input[type="range"]:disabled { opacity:.4; pointer-events:none; }
+            [data-player-story-hold] {
+                min-height:44px !important; width:auto !important; height:auto !important;
+                padding:4px 10px !important; border-radius:8px !important; color:#fff !important;
+                background:#1c1f24e6 !important; font:600 12px/1.2 system-ui,sans-serif !important;
+                text-shadow:none !important; white-space:nowrap !important;
             }
             [data-ig-browser-speed-hold] {
                 position:fixed; z-index:2147483000; transform:translateX(-50%); pointer-events:none;
@@ -341,90 +349,26 @@
         `;
         (document.head || document.documentElement).append(playerStyle);
     }
-
-    function revealControls(visible) {
-        if (!bar) return;
-        clearTimeout(hideControls);
-        bar.toggleAttribute('data-expanded', visible);
-        controlsButton.setAttribute('aria-expanded', String(visible));
-        playerRow.hidden = !visible;
-        controlsButton.hidden = visible;
-        if (!visible) {
-            optionsMenu.hidden = true;
-            settingsButton.setAttribute('aria-expanded', 'false');
-            if (bar.contains(document.activeElement) && document.activeElement !== bar) document.activeElement.blur();
-            return;
-        }
-        update();
-        hideControls = setTimeout(() => {
-            if (!scrubbing && optionsMenu.hidden && !bar.querySelector(':focus-visible')) revealControls(false);
-        }, 3500);
-    }
-
     function makeBar() {
         installPlayerStyle();
         bar = document.createElement('div');
         bar.setAttribute('role', 'group');
         bar.setAttribute('aria-label', 'Video controls');
         bar.setAttribute('data-ig-browser-player', '');
+        // Keep the bar's own gestures away from Instagram's player and pager.
         for (const name of ['click', 'pointerdown', 'pointerup', 'pointercancel', 'pointermove',
             'touchstart', 'touchend', 'touchcancel', 'touchmove']) {
             bar.addEventListener(name, event => event.stopPropagation(), {passive: true});
         }
-        playerRow = document.createElement('div');
-        playerRow.setAttribute('data-player-row', '');
-        playerRow.hidden = true;
-        controlsButton = makeButton('Show player controls', () => {
-            const moveFocus = controlsButton.matches(':focus-visible');
-            revealControls(true);
-            if (moveFocus) play.focus({preventScroll: true});
-        }, 'controls');
-        controlsButton.setAttribute('data-player-controls-toggle', '');
-        controlsButton.setAttribute('aria-expanded', 'false');
-        play = makeButton('Play or pause', () => {
-            if (!target) return;
-            gestureAt = performance.now();
-            trustedVideo = target;
-            if (target.paused) void target.play().catch(() => {});
-            else target.pause();
-            revealControls(true);
-        }, 'play');
-        rateButton = makeButton('Video playback speed', () => {
-            if (!target) return;
-            const next = speedSteps[(speedSteps.indexOf(target.playbackRate) + 1) % speedSteps.length];
-            setOverride('playbackRate', next);
-            remember('video_speed', String(next));
-            update();
-        });
-        sound = makeButton('Mute or unmute video', () => {
-            if (!target) return;
-            setOverride('muted', !target.muted);
-            remember('video_sound', target.muted ? 'mute' : 'unmute');
-            revealControls(true);
-        }, 'sound');
-        repeat = makeButton('Loop video', () => {
-            if (!target) return;
-            setOverride('loop', !target.loop);
-            remember('video_repeat', target.loop ? 'loop' : 'once');
-            update();
-        });
-        time = document.createElement('span');
-        time.setAttribute('data-player-time', '');
-        time.setAttribute('aria-hidden', 'true');
         seek = document.createElement('input');
         seek.type = 'range';
         seek.min = '0';
         seek.step = '.1';
         seek.setAttribute('aria-label', 'Video position');
-        seekPreview = document.createElement('span');
-        seekPreview.hidden = true;
-        seekPreview.setAttribute('data-player-seek-preview', '');
-        seekPreview.setAttribute('aria-hidden', 'true');
         seek.addEventListener('pointerdown', event => {
             if (!event.isTrusted || !event.isPrimary || event.button !== 0 || !target || seek.disabled || scrubbing) return;
             scrubbing = true;
             seekPointer = event.pointerId;
-            seekPreview.hidden = false;
             // Capture the drag so it keeps seeking even when the finger leaves the bar.
             try { seek.setPointerCapture(event.pointerId); } catch (_) {}
             updateProgress();
@@ -433,7 +377,6 @@
             if (!scrubbing || event.pointerId !== seekPointer) return;
             event.preventDefault();
             finishSeek(true);
-            if (!playerRow.hidden) revealControls(true);
         });
         seek.addEventListener('pointercancel', event => {
             if (event.pointerId === seekPointer) finishSeek(false);
@@ -457,37 +400,56 @@
             if (scrubbing) finishSeek(true);
             else commitSeek();
         });
-        volume = makeButton('Change video volume', () => {
+        playerRow = document.createElement('div');
+        playerRow.setAttribute('data-player-row', '');
+        play = makeButton('Play or pause', () => {
+            if (!target) return;
+            gestureAt = performance.now();
+            trustedVideo = target;
+            if (target.paused) void target.play().catch(() => {});
+            else target.pause();
+            update();
+        }, 'play');
+        time = document.createElement('span');
+        time.setAttribute('data-player-time', '');
+        time.setAttribute('aria-hidden', 'true');
+        sound = makeButton('Mute or unmute video', () => {
+            if (!target) return;
+            setOverride('muted', !target.muted);
+            remember('video_sound', target.muted ? 'mute' : 'unmute');
+            update();
+        }, 'sound');
+        rateButton = makeValue('Video playback speed', () => {
+            if (!target) return;
+            const next = speedSteps[(speedSteps.indexOf(target.playbackRate) + 1) % speedSteps.length];
+            setOverride('playbackRate', next);
+            remember('video_speed', String(next));
+            update();
+        }, '1×');
+        volume = makeValue('Change video volume', () => {
             if (!target) return;
             const level = (Math.round(target.volume * 4) + 1) % 5 * 25;
             setOverride('volume', level / 100);
-            if (Math.abs(target.volume - level / 100) < .01) remember('video_volume', String(level));
-            else caption(volume, 'Use device volume');
-        });
-        settingsButton = makeButton('Playback options', () => {
-            optionsMenu.hidden = !optionsMenu.hidden;
-            settingsButton.setAttribute('aria-expanded', String(!optionsMenu.hidden));
-            if (optionsMenu.hidden) revealControls(true);
-        }, 'more');
-        settingsButton.setAttribute('aria-expanded', 'false');
-        optionsMenu = document.createElement('div');
-        optionsMenu.setAttribute('role', 'group');
-        optionsMenu.setAttribute('aria-label', 'Playback options');
-        optionsMenu.setAttribute('data-ig-browser-video-menu', '');
-        optionsMenu.hidden = true;
-        optionsMenu.append(rateButton, volume, repeat);
-        playerRow.append(play, time, sound, settingsButton);
-        bar.append(optionsMenu, controlsButton, playerRow, seekPreview, seek);
-        bar.addEventListener('focusout', event => {
-            if (!playerRow.hidden && !bar.contains(event.relatedTarget) && optionsMenu.hidden) revealControls(true);
-        });
+            const applied = Math.abs(target.volume - level / 100) < .01;
+            // Instagram can own the gain; keep the value honest when it does.
+            volumeHint = applied ? undefined : 'Use device volume';
+            if (applied) remember('video_volume', String(level));
+            update();
+        }, '100%');
+        repeat = makeButton('Loop video', () => {
+            if (!target) return;
+            setOverride('loop', !target.loop);
+            remember('video_repeat', target.loop ? 'loop' : 'once');
+            update();
+        }, 'repeat');
+        repeat.setAttribute('aria-pressed', 'false');
+        playerRow.append(play, time, sound, rateButton, volume, repeat);
+        bar.append(seek, playerRow);
     }
-
     function finishSeek(commit) {
         if (!scrubbing) return;
         scrubbing = false;
         seekPointer = undefined;
-        seekPreview.hidden = true;
         if (document.activeElement === seek) seek.blur();
         if (commit) commitSeek();
         updateProgress();
@@ -509,17 +471,37 @@
     }
 
     function detachBar() {
-        clearTimeout(hideControls);
         cancelAnimationFrame(progressFrame);
         progressFrame = undefined;
-        if (playerHost) {
-            finishSeek(false);
-            revealControls(false);
-            bar.remove();
+        finishSeek(false);
+        bar?.remove();
+        if (columnHeight) {
+            columnHeight.style.maxHeight = '';
+            columnHeight = undefined;
         }
         playerHost?.removeAttribute('data-ig-browser-video-host');
         playerHost = undefined;
         scrubbing = false;
+        volumeHint = undefined;
+    }
+
+    // Instagram's Reel card keeps the username, caption and audio in a capped info column.
+    // The controls join that column so they read as part of the interface.
+    function reelInfoColumn(video) {
+        const card = reelLayout()?.cardFor(video);
+        if (!card || page.reelView?.active) return null;
+        const frame = video.getBoundingClientRect();
+        const audio = [...card.querySelectorAll('a[href*="/reels/audio/"],a[href*="/audio/"]')].find(link => {
+            const bounds = link.getBoundingClientRect();
+            return bounds.width > 24 && bounds.bottom > frame.top && bounds.top < frame.bottom &&
+                bounds.left < frame.left + frame.width * .5;
+        });
+        if (!audio) return null;
+        for (let node = audio.parentElement; node && node !== card; node = node.parentElement) {
+            const box = node.getBoundingClientRect();
+            if (box.width > 150 && box.height > 48 && node.querySelectorAll('a[href]').length >= 2) return node;
+        }
+        return null;
     }
 
     function showBar() {
@@ -527,23 +509,33 @@
             detachBar();
             return;
         }
-        if (!bar?.isConnected || !playerHost?.contains(target)) {
+        if (!bar) makeBar();
+        const column = reelInfoColumn(target);
+        const host = column || (!nativeSeek(target) && visible(target) ? findPlayerHost(target) : null);
+        if (!host) {
             detachBar();
-            if (nativeSeek(target) || !visible(target)) return;
-            const host = findPlayerHost(target);
-            if (!host) return;
-            if (!bar) makeBar();
-            playerHost = host;
-            if (getComputedStyle(host).position === 'static') host.setAttribute('data-ig-browser-video-host', '');
-            const inset = reelFooterInset(target);
-            bar.toggleAttribute('data-reel', inset > 0);
-            bar.style.setProperty('--ig-video-inset', inset + 'px');
-            lastProgress = -1;
+            return;
+        }
+        if (bar.parentElement !== host) {
+            detachBar();
             host.append(bar);
+            playerHost = host;
+            if (column) {
+                bar.removeAttribute('data-overlay');
+                bar.removeAttribute('data-reel');
+                bar.style.removeProperty('--ig-video-inset');
+                columnHeight = column;
+                column.style.maxHeight = 'none';
+            } else {
+                if (getComputedStyle(host).position === 'static') host.setAttribute('data-ig-browser-video-host', '');
+                bar.setAttribute('data-overlay', '');
+                bar.style.setProperty('--ig-video-inset', reelFooterInset(target) + 'px');
+                bar.toggleAttribute('data-reel', reelFooterInset(target) > 0);
+            }
+            lastProgress = -1;
         }
         update();
     }
-
     // Instagram pauses its player with deferred work that can land after a hold release and undo
     // the resume. One bounded retry keeps the release resuming without fighting the site.
     function guardResume(video, heldTime) {
@@ -572,7 +564,8 @@
         if (!current.active || !same) return;
         if (current.kind === 'speed') {
             if (video.playbackRate === 2) video.playbackRate = current.rate;
-            if (current.resume && !document.hidden && !blocked && !video.ended && video.paused) {
+            // The hold started playback on a paused Reel; keep it running at the chosen rate.
+            if (!document.hidden && !blocked && !video.ended && video.paused) {
                 void video.play().catch(() => {});
             }
         } else if (current.kind === 'pause' && current.resume && !document.hidden && !blocked && !video.ended) {
@@ -976,13 +969,13 @@
             video.addEventListener('ratechange', () => {
                 if (isCurrent() && video.playbackRate !== 2) video.playbackRate = 2;
             }, {signal: events.signal});
-            // Instagram can pause its player for the press; keep the held video running.
-            if (candidate.resume) {
-                video.addEventListener('pause', () => {
-                    if (isCurrent() && !video.ended && surfaceVisible()) void video.play().catch(() => {});
-                }, {signal: events.signal});
-                if (video.paused && !video.ended) void video.play().catch(() => {});
-            }
+            // Instagram buys the pause with deferred work that lands during the hold and again on
+            // release. Keep this video playing for the whole press instead of letting it win.
+            video.addEventListener('pause', event => {
+                if (!isCurrent() || video.ended || !event.isTrusted || !surfaceVisible()) return;
+                if (video.paused) void video.play().catch(() => {});
+            }, {signal: events.signal});
+            if (video.paused) void video.play().catch(() => {});
             showSpeedBadge(video);
         }
         function finish(event) {
@@ -1007,7 +1000,6 @@
         }, ending);
         candidate.frame = requestAnimationFrame(watch);
     }
-
     function onDown(event) {
         if (!event.isTrusted || blocked) return;
         cancelNextPlayback();
@@ -1016,7 +1008,7 @@
         if (!event.isPrimary) { restoreHold(); lastTap = undefined; return; }
         const element = event.target;
         if (!(element instanceof Element)) return;
-        if (bar?.isConnected && !bar.contains(element) && !playerRow.hidden) revealControls(false);
+        if (bar?.isConnected && !bar.contains(element)) resetTarget();
         if (event.pointerType === 'touch' && (config.fast_hold || onReel())) return;
         if (!config.fast_hold && !config.no_autoplay && !onReel()) return;
         const video = videoSurface(element, event.clientX, event.clientY);
@@ -1122,7 +1114,7 @@
             return;
         }
         if (storyHold) return;
-        storyHold = makeButton('Hold story', () => {
+        storyHold = makeStoryButton('Hold story', () => {
             const current = storyControl(root, pauseLabel);
             const meter = storyProgress(root);
             if (!current || !meter || !storyPath() || blocked) return;
