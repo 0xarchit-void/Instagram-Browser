@@ -7,7 +7,7 @@
     const marker = 'data-ig-browser-reel-scrollport';
     const overlay = 'data-ig-browser-reel-overlay';
     const swiping = 'data-ig-browser-reel-swiping';
-    const controls = 'a,button,input,textarea,[role="button"],[role="dialog"],[role="slider"],[contenteditable]';
+    const controls = 'a,button,input,textarea,[role="button"],[role="dialog"],[role="slider"],[contenteditable],[data-ig-browser-player]';
     const passiveCapture = {capture: true, passive: true, signal: page.signal};
     const overlays = new Set();
     let scrollport;
@@ -111,7 +111,7 @@
     }
 
     document.addEventListener('touchstart', event => {
-        if (!event.isTrusted || !scrollport?.contains(event.target) || !(event.target instanceof Element)) return;
+        if (!event.isTrusted || page.reelView?.active || !scrollport?.contains(event.target) || !(event.target instanceof Element)) return;
         endTouch();
         if (scrollport.hasAttribute(swiping)) restoreOverlays();
         if (event.touches.length !== 1 || event.target.closest(controls)) return;
@@ -168,7 +168,7 @@
     }
 
     function canMove() {
-        if (!navigation.isReelPager() || !settled() || !scrollport?.isConnected ||
+        if (!navigation.isReelPager() || page.reelView?.active || !settled() || !scrollport?.isConnected ||
             document.activeElement?.closest('input,textarea,[contenteditable],[role="textbox"]')) return false;
         for (const node of document.querySelectorAll('[role="dialog"],[role="menu"],[aria-modal="true"],[data-ig-browser-video-menu]')) {
             if (node.closest('[hidden],[aria-hidden="true"],[inert]') || getComputedStyle(node).visibility !== 'visible') continue;

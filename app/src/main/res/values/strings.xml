@@ -32,7 +32,7 @@
     <string name="settings_filter_hint">Words, phrases, or @accounts, one per line</string>
     <string name="settings_sections">Website sections</string>
     <string name="settings_gestures">Touch gestures</string>
-    <string name="settings_gesture_hint">When 2× playback is on, hold near the center of a Reel for speed or near the sides for options.</string>
+    <string name="settings_gesture_hint">Hold the center of a Reel to pause it where it stands; release to continue. With 2× playback on, hold either side to speed up and release to restore the previous speed.</string>
     <string name="settings_tabs">Instagram tabs</string>
     <string name="settings_tabs_hint">Turn on Declutter website in Feed and content to hide individual tabs.</string>
     <string name="settings_links">Links</string>
@@ -96,7 +96,7 @@
     <string name="bookmark_name">Bookmark name</string>
     <string name="pin_bookmark">Add to home screen</string>
     <string name="copy_diagnostics">Copy diagnostics</string>
-    <string name="changelog">Settings now has category pages and a movable button. This update also adds message gestures and improves Reel Auto-scroll and video controls.</string>
+    <string name="changelog">Swipe to reply supports more message attachments. Drag the timeline to seek, hold either side of a Reel for 2× playback when enabled, or hold its center for a clean paused view.</string>
     <string name="focus_extend">Continue for five minutes</string>
     <string name="focus_home">Go to Instagram Home</string>
     <string name="focus_exit">Leave Instagram</string>
@@ -109,4 +109,5 @@
     <string name="copy_jpeg_details">Save JPEG copy with details</string>
     <string name="reels_auto_scroll_on">Auto-scroll · On</string>
     <string name="reels_auto_scroll_off">Auto-scroll · Off</string>
+    <string name="reel_full_page">Full-page view</string>
 </resources>

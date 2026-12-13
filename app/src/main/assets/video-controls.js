@@ -4,12 +4,15 @@
     if (!page || page.player) return;
 
     const editor = 'input,textarea,select,[contenteditable],[role="textbox"]';
-    const control = 'button,a,[role="button"],[role="slider"],[role="dialog"],[role="menu"],' + editor;
+    const playerControl = 'button,a[href],[role="button"],[role="link"]';
+    const blockedSurface = '[role="slider"],[role="dialog"],[role="menu"],[aria-modal="true"],[data-ig-browser-player],' + editor;
+    const sitePlayer = '[aria-label="Video player" i]';
     const routeOK = () => /^(?:\/$|\/(?:p|reels?|tv|explore)(?:\/|$)|\/[a-z0-9._]+\/(?:reel|p)\/)/i.test(location.pathname);
     const storyPath = () => /^\/stories\/[^/]+\/[^/]+\/?$/.test(location.pathname);
     const speedSteps = [.5, .75, 1, 1.25, 1.5, 1.75, 2];
     const reelLayout = () => window.__igBrowserReelLayout;
     const onPager = () => window.__igBrowserTabNavigation?.isReelPager() === true;
+    const onReel = () => window.__igBrowserTabNavigation?.isReels() === true;
     let config = {};
     let listeners;
     let target;
@@ -18,6 +21,7 @@
     let before;
     let bar;
     let seek;
+    let seekPreview;
     let play;
     let rateButton;
     let sound;
@@ -33,8 +37,11 @@
     let hideControls;
     let storyHold;
     let scrubbing = false;
+    let seekPointer;
     let hold;
-    let holdPlayed = false;
+    let speedBadge;
+    let progressFrame;
+    let lastProgress = -1;
     let gestureAt = -Infinity;
     let seekAt = -Infinity;
     let lastTime;
@@ -69,7 +76,42 @@
         const hits = document.elementsFromPoint(x, y);
         const top = hits[0];
         if (!top || top.closest('[role="dialog"],[aria-modal="true"],[role="menu"]')) return false;
-        return card ? layout.isCurrent(card) && card.contains(top) : hits.slice(0, 10).includes(video);
+        if (card) return layout.isCurrent(card) && card.contains(top);
+        if (hits.slice(0, 10).includes(video) || top.closest(sitePlayer)?.contains(video)) return true;
+        // Instagram's tap layer can cover the picture while the player is still the surface.
+        const box = top.getBoundingClientRect();
+        return top !== video && video.parentElement?.contains(top) &&
+            box.width >= rect.width * .8 && box.height >= rect.height * .8;
+    }
+
+    function visibleArea(video) {
+        const rect = video.getBoundingClientRect();
+        return Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left)) *
+            Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
+    }
+
+    function videoUnder(x, y, element) {
+        const direct = document.elementsFromPoint(x, y).find(node => node instanceof HTMLVideoElement);
+        if (direct) return direct;
+        const player = element?.closest(sitePlayer);
+        const inPlayer = player?.querySelector('video');
+        if (inPlayer) return inPlayer;
+        const current = reelLayout()?.currentCard()?.querySelector('video');
+        if (current) return current;
+        const region = document.querySelector('main,[role="main"]') || document.body;
+        let best = null;
+        let bestArea = 0;
+        for (const node of Array.from(region?.querySelectorAll('video') || []).slice(0, 24)) {
+            if (!node.isConnected || node.controls) continue;
+            const bounds = node.getBoundingClientRect();
+            if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) continue;
+            const area = visibleArea(node);
+            if (area > bestArea) {
+                best = node;
+                bestArea = area;
+            }
+        }
+        return best;
     }
 
     function nativeSeek(video) {
@@ -104,22 +146,40 @@
         if (node.getAttribute('aria-label') !== label) node.setAttribute('aria-label', label);
     }
 
-    function update() {
-        if (!bar || !target) return;
+    function updateProgress() {
+        if (!bar?.isConnected || !target) return;
         const duration = Number.isFinite(target.duration) ? target.duration : 0;
+        const position = scrubbing ? seek.valueAsNumber : target.currentTime;
+        const progress = duration > 0 ? Math.max(0, Math.min(1000, Math.round(position / duration * 1000))) : 0;
+        if (progress !== lastProgress) {
+            lastProgress = progress;
+            bar.style.setProperty('--ig-video-played', progress / 10 + '%');
+        }
         if (Number(seek.max) !== duration) seek.max = String(duration);
-        if (!scrubbing) seek.value = String(target.currentTime);
-        seek.disabled = target.seekable.length === 0 || duration === 0;
-        const progress = duration > 0 ? Math.max(0, Math.min(100, target.currentTime / duration * 100)) : 0;
-        bar.style.setProperty('--ig-video-played', progress.toFixed(1) + '%');
+        if (!scrubbing && Math.abs(seek.valueAsNumber - position) >= .05) seek.valueAsNumber = position;
+        if (scrubbing) caption(seekPreview, elapsed(position));
+        if (!playerRow.hidden) caption(time, elapsed(position) + ' / ' + elapsed(duration));
+    }
+
+    function scheduleProgress() {
+        if (!bar?.isConnected || progressFrame !== undefined) return;
+        progressFrame = requestAnimationFrame(() => {
+            progressFrame = undefined;
+            updateProgress();
+        });
+    }
+
+    function update() {
+        if (!bar?.isConnected || !target) return;
+        seek.disabled = target.seekable.length === 0 || !Number.isFinite(target.duration) || target.duration <= 0;
+        updateProgress();
         if (playerRow.hidden) return;
-        caption(time, elapsed(target.currentTime) + ' / ' + elapsed(target.duration));
         setIcon(play, target.paused ? 'play' : 'pause', target.paused ? 'Play' : 'Pause');
         setIcon(sound, target.muted ? 'mute' : 'sound', target.muted ? 'Unmute' : 'Mute');
         caption(rateButton, 'Speed · ' + target.playbackRate + '×');
         caption(volume, 'Volume · ' + Math.round(target.volume * 100) + '%');
         caption(repeat, target.loop ? 'Repeat · On' : 'Repeat · Off');
-        repeat.setAttribute('aria-pressed', String(target.loop));
+        if (repeat.getAttribute('aria-pressed') !== String(target.loop)) repeat.setAttribute('aria-pressed', String(target.loop));
     }
 
     function remember(key, value) {
@@ -135,16 +195,55 @@
         button.setAttribute('aria-label', name);
         if (icon) setIcon(button, icon, name);
         else button.textContent = name;
-        button.addEventListener('click', event => {
-            if (!event.isTrusted) return;
-            event.stopPropagation();
-            action();
-        });
+        activate(button, action);
         if (!icon && name === 'Hold story') Object.assign(button.style, {
             minHeight: '44px', padding: '4px 8px', color: 'inherit', background: '#252a31',
             border: 'none', borderRadius: '6px', fontSize: 'inherit', whiteSpace: 'nowrap'
         });
         return button;
+    }
+
+    // Run on the first tap, never focus or leave a pressed state behind, and never
+    // pass the press on to Instagram's own navigation handlers.
+    function activate(button, action) {
+        let press;
+        const release = () => { press = undefined; };
+        button.addEventListener('pointerdown', event => {
+            if (!event.isTrusted || !event.isPrimary || event.button > 0) return;
+            press = {id: event.pointerId, x: event.clientX, y: event.clientY};
+            event.preventDefault();
+            event.stopPropagation();
+        }, {capture: true, passive: false});
+        button.addEventListener('pointermove', event => {
+            if (!press || event.pointerId !== press.id) return;
+            if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 14) release();
+        }, {capture: true, passive: true});
+        button.addEventListener('pointerup', event => {
+            if (!press || event.pointerId !== press.id) return;
+            release();
+            event.preventDefault();
+            event.stopPropagation();
+            button.blur();
+            action();
+        }, {capture: true, passive: false});
+        button.addEventListener('pointercancel', release, {capture: true, passive: true});
+        button.addEventListener('lostpointercapture', release, {capture: true, passive: true});
+        button.addEventListener('keydown', event => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            event.stopPropagation();
+            action();
+        });
+        // A trusted tap already ran on pointerup; keep its click away from Instagram.
+        // Assistive technology synthesizes a click with detail 0, which still needs the action.
+        button.addEventListener('click', event => {
+            event.stopPropagation();
+            if (event.detail !== 0) {
+                event.preventDefault();
+                return;
+            }
+            action();
+        });
     }
 
     function findPlayerHost(video) {
@@ -193,12 +292,14 @@
             [data-ig-browser-player] button {
                 display:inline-grid; place-items:center; width:44px; height:44px; padding:0; color:inherit;
                 pointer-events:auto; border:0; background:transparent; border-radius:50%; cursor:pointer;
-                margin:0; touch-action:manipulation; text-shadow:inherit;
+                margin:0; touch-action:manipulation; text-shadow:inherit; -webkit-tap-highlight-color:transparent;
+                -webkit-user-select:none; user-select:none; -webkit-appearance:none;
             }
+            [data-ig-browser-player] button:active { background:#ffffff24; }
             [data-ig-browser-player] button:focus-visible, [data-ig-browser-player] input:focus-visible {
                 outline:2px solid #fff; outline-offset:-3px;
             }
-            [data-ig-browser-player] button svg { width:21px; height:21px; filter:drop-shadow(0 1px 2px #0009); }
+            [data-ig-browser-player] button svg { width:21px; height:21px; }
             [data-ig-browser-player] [data-player-controls-toggle] { display:grid; margin-inline-start:auto; position:relative; }
             [data-ig-browser-player] [data-player-controls-toggle]::before {
                 content:""; position:absolute; inset:6px; background:#16161699; border-radius:50%; z-index:-1;
@@ -209,9 +310,14 @@
             }
             [data-ig-browser-player] input[type="range"] {
                 display:block; appearance:none; background:transparent; pointer-events:none; touch-action:none;
-                box-sizing:border-box; margin:0; padding:0; width:100%; height:16px; cursor:pointer;
+                box-sizing:border-box; margin:0; padding:0; width:100%; height:26px; cursor:pointer;
             }
-            [data-ig-browser-player][data-expanded] input[type="range"]:enabled { height:30px; pointer-events:auto; }
+            [data-ig-browser-player] input[type="range"]:enabled { pointer-events:auto; }
+            [data-ig-browser-player] [data-player-seek-preview] {
+                position:absolute; bottom:25px; left:50%; transform:translateX(-50%);
+                padding:4px 8px; border-radius:12px; color:#fff; background:#171717d9;
+                font-variant-numeric:tabular-nums; pointer-events:none;
+            }
             [data-ig-browser-player] input[type="range"]::-webkit-slider-runnable-track {
                 height:2px; border-radius:2px; background:linear-gradient(to right,
                     #fff 0 var(--ig-video-played, 0%), #fff5 var(--ig-video-played, 0%) 100%);
@@ -227,6 +333,11 @@
             [data-ig-browser-player] [data-ig-browser-video-menu] button {
                 display:flex; justify-content:flex-start; width:100%; padding:0 12px; border-radius:8px; text-align:start;
             }
+            [data-ig-browser-speed-hold] {
+                position:fixed; z-index:2147483000; transform:translateX(-50%); pointer-events:none;
+                border-radius:18px; padding:5px 11px; color:#fff; background:#171717b8;
+                font:600 13px system-ui,sans-serif;
+            }
         `;
         (document.head || document.documentElement).append(playerStyle);
     }
@@ -238,10 +349,10 @@
         controlsButton.setAttribute('aria-expanded', String(visible));
         playerRow.hidden = !visible;
         controlsButton.hidden = visible;
-        seek.tabIndex = visible ? 0 : -1;
         if (!visible) {
             optionsMenu.hidden = true;
             settingsButton.setAttribute('aria-expanded', 'false');
+            if (bar.contains(document.activeElement) && document.activeElement !== bar) document.activeElement.blur();
             return;
         }
         update();
@@ -250,14 +361,16 @@
         }, 3500);
     }
 
-    function makeBar(host) {
+    function makeBar() {
         installPlayerStyle();
-        playerHost = host;
-        if (getComputedStyle(host).position === 'static') host.setAttribute('data-ig-browser-video-host', '');
         bar = document.createElement('div');
         bar.setAttribute('role', 'group');
         bar.setAttribute('aria-label', 'Video controls');
         bar.setAttribute('data-ig-browser-player', '');
+        for (const name of ['click', 'pointerdown', 'pointerup', 'pointercancel', 'pointermove',
+            'touchstart', 'touchend', 'touchcancel', 'touchmove']) {
+            bar.addEventListener(name, event => event.stopPropagation(), {passive: true});
+        }
         playerRow = document.createElement('div');
         playerRow.setAttribute('data-player-row', '');
         playerRow.hidden = true;
@@ -302,26 +415,47 @@
         seek.type = 'range';
         seek.min = '0';
         seek.step = '.1';
-        seek.tabIndex = -1;
         seek.setAttribute('aria-label', 'Video position');
+        seekPreview = document.createElement('span');
+        seekPreview.hidden = true;
+        seekPreview.setAttribute('data-player-seek-preview', '');
+        seekPreview.setAttribute('aria-hidden', 'true');
         seek.addEventListener('pointerdown', event => {
-            if (event.isTrusted) scrubbing = true;
+            if (!event.isTrusted || !event.isPrimary || event.button !== 0 || !target || seek.disabled || scrubbing) return;
+            scrubbing = true;
+            seekPointer = event.pointerId;
+            seekPreview.hidden = false;
+            // Capture the drag so it keeps seeking even when the finger leaves the bar.
+            try { seek.setPointerCapture(event.pointerId); } catch (_) {}
+            updateProgress();
         });
-        for (const type of ['pointerup', 'pointercancel', 'blur']) seek.addEventListener(type, () => {
-            scrubbing = false;
+        seek.addEventListener('pointerup', event => {
+            if (!scrubbing || event.pointerId !== seekPointer) return;
+            event.preventDefault();
+            finishSeek(true);
             if (!playerRow.hidden) revealControls(true);
         });
+        seek.addEventListener('pointercancel', event => {
+            if (event.pointerId === seekPointer) finishSeek(false);
+        });
+        seek.addEventListener('lostpointercapture', event => {
+            if (event.pointerId === seekPointer) finishSeek(false);
+        });
+        seek.addEventListener('blur', () => finishSeek(false));
+        seek.addEventListener('contextmenu', event => {
+            event.preventDefault();
+            event.stopPropagation();
+        }, {capture: true});
         seek.addEventListener('input', event => {
             if (!event.isTrusted || !target || seek.disabled) return;
-            const value = Number(seek.value);
-            for (let i = 0; i < target.seekable.length; i++) {
-                if (value >= target.seekable.start(i) && value <= target.seekable.end(i)) {
-                    seekAt = performance.now();
-                    target.currentTime = value;
-                    gestureAt = seekAt;
-                    break;
-                }
-            }
+            if (scrubbing) scheduleProgress();
+            else commitSeek();
+        });
+        seek.addEventListener('change', event => {
+            if (!event.isTrusted || !target || seek.disabled) return;
+            // The native slider can finish without a pointerup this handler sees.
+            if (scrubbing) finishSeek(true);
+            else commitSeek();
         });
         volume = makeButton('Change video volume', () => {
             if (!target) return;
@@ -343,49 +477,125 @@
         optionsMenu.hidden = true;
         optionsMenu.append(rateButton, volume, repeat);
         playerRow.append(play, time, sound, settingsButton);
-        bar.append(optionsMenu, controlsButton, playerRow, seek);
+        bar.append(optionsMenu, controlsButton, playerRow, seekPreview, seek);
         bar.addEventListener('focusout', event => {
             if (!playerRow.hidden && !bar.contains(event.relatedTarget) && optionsMenu.hidden) revealControls(true);
         });
-        const inset = reelFooterInset(target);
-        if (inset) {
-            bar.setAttribute('data-reel', '');
-            bar.style.setProperty('--ig-video-inset', inset + 'px');
-        }
-        playerHost.append(bar);
     }
 
-    function removeBar() {
+    function finishSeek(commit) {
+        if (!scrubbing) return;
+        scrubbing = false;
+        seekPointer = undefined;
+        seekPreview.hidden = true;
+        if (document.activeElement === seek) seek.blur();
+        if (commit) commitSeek();
+        updateProgress();
+    }
+
+    function commitSeek() {
+        if (!target || source !== target.currentSrc || !bar?.isConnected || seek.disabled) return;
+        const value = seek.valueAsNumber;
+        const ranges = target.seekable;
+        let nearest;
+        for (let i = 0; i < ranges.length; i++) {
+            const position = Math.max(ranges.start(i), Math.min(value, ranges.end(i)));
+            if (nearest === undefined || Math.abs(position - value) < Math.abs(nearest - value)) nearest = position;
+            if (nearest === value) break;
+        }
+        if (nearest === undefined || Math.abs(target.currentTime - nearest) < .05) return;
+        seekAt = gestureAt = performance.now();
+        target.currentTime = nearest;
+    }
+
+    function detachBar() {
         clearTimeout(hideControls);
-        bar?.remove();
+        cancelAnimationFrame(progressFrame);
+        progressFrame = undefined;
+        if (playerHost) {
+            finishSeek(false);
+            revealControls(false);
+            bar.remove();
+        }
         playerHost?.removeAttribute('data-ig-browser-video-host');
-        bar = playerHost = undefined;
+        playerHost = undefined;
         scrubbing = false;
     }
 
     function showBar() {
-        if (!target || !config.video_controls || blocked || nativeSeek(target) || !visible(target)) {
-            removeBar();
+        if (!target || !config.video_controls || blocked || target.controls || page.reelView?.active) {
+            detachBar();
             return;
         }
         if (!bar?.isConnected || !playerHost?.contains(target)) {
-            removeBar();
+            detachBar();
+            if (nativeSeek(target) || !visible(target)) return;
             const host = findPlayerHost(target);
             if (!host) return;
-            makeBar(host);
+            if (!bar) makeBar();
+            playerHost = host;
+            if (getComputedStyle(host).position === 'static') host.setAttribute('data-ig-browser-video-host', '');
+            const inset = reelFooterInset(target);
+            bar.toggleAttribute('data-reel', inset > 0);
+            bar.style.setProperty('--ig-video-inset', inset + 'px');
+            lastProgress = -1;
+            host.append(bar);
         }
         update();
     }
 
-    function restoreHold(event) {
-        if (!hold) return;
-        clearTimeout(hold.timer);
-        if (holdPlayed) {
-            if (hold.video.playbackRate === 2) hold.video.playbackRate = hold.rate;
-            if (event?.type === 'pointerup') suppressedTap = {at: performance.now(), video: hold.video};
-        }
+    // Instagram pauses its player with deferred work that can land after a hold release and undo
+    // the resume. One bounded retry keeps the release resuming without fighting the site.
+    function guardResume(video, heldTime) {
+        const startedAt = performance.now();
+        const revive = event => {
+            if (revive.done || event?.isTrusted === false) return;
+            if (!video.isConnected || video.ended || !video.paused) return;
+            // A fresh press or a different Reel means the user moved on.
+            if (performance.now() - gestureAt < 60 || Math.abs(video.currentTime - heldTime) > 8) return;
+            if (performance.now() - startedAt > 1500) return;
+            revive.done = true;
+            void video.play().catch(() => {});
+        };
+        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(1500)});
+    }
+
+    function restoreHold() {
+        const current = hold;
         hold = undefined;
-        holdPlayed = false;
+        speedBadge?.remove();
+        if (!current) return;
+        cancelAnimationFrame(current.frame);
+        current.events.abort();
+        const video = current.video;
+        const same = video.isConnected && video.currentSrc === current.source && current.href === location.href;
+        if (!current.active || !same) return;
+        if (current.kind === 'speed') {
+            if (video.playbackRate === 2) video.playbackRate = current.rate;
+            if (current.resume && !document.hidden && !blocked && !video.ended && video.paused) {
+                void video.play().catch(() => {});
+            }
+        } else if (current.kind === 'pause' && current.resume && !document.hidden && !blocked && !video.ended) {
+            // Resuming from the held frame keeps playback continuous.
+            if (Number.isFinite(current.time) && Math.abs(video.currentTime - current.time) > .25) {
+                try { video.currentTime = current.time; } catch (_) {}
+            }
+            if (video.paused) void video.play().catch(() => {});
+            guardResume(video, current.time);
+        }
+    }
+
+    function heldAt(x, y) {
+        const current = hold?.active ? hold : suppressedTap;
+        return !!current && current.href === location.href &&
+            performance.now() < (current.until ?? Infinity) && Math.hypot(x - current.x, y - current.y) < 30;
+    }
+
+    function suppressHoldActivation(event) {
+        if (!event.isTrusted || !heldAt(event.clientX, event.clientY)) return false;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return true;
     }
 
     function resetTarget() {
@@ -397,7 +607,7 @@
             for (const property of Object.keys(before)) setOverride(property, undefined);
         }
         target = before = source = undefined;
-        removeBar();
+        detachBar();
     }
 
     function setOverride(property, value) {
@@ -414,8 +624,8 @@
     }
 
     function applyDefaults() {
-        if (!target || !before || holdPlayed) return;
-        const enabled = config.video_controls && visible(target) && !nativeSeek(target);
+        if (!target || !before || hold?.active) return;
+        const enabled = config.video_controls && bar?.isConnected;
         const rate = Number(config.video_speed);
         const volume = Number(config.video_volume);
         setOverride('playbackRate', enabled && speedSteps.includes(rate) ? rate : undefined);
@@ -452,7 +662,7 @@
     }
 
     function canAdvance(video) {
-        return config.auto_advance && onPager() && !blocked && !document.hidden && target === video && source &&
+        return config.auto_advance && onPager() && !blocked && !document.hidden && !page.reelView?.active && target === video && source &&
             video.currentSrc === source && !scrubbing && !hold && performance.now() - seekAt > 450;
     }
 
@@ -469,7 +679,7 @@
         function startWhenReady() {
             nextPlaybackTimer = undefined;
             const now = performance.now();
-            if (now - began > 4600 || !config.auto_advance || blocked ||
+            if (now - began > 4600 || !config.auto_advance || blocked || page.reelView?.active ||
                 document.hidden || !onPager() || layout.scrollport !== port) return;
             if (Math.abs(port.scrollTop - position) > 24) return;
             if (layout.canMove()) {
@@ -552,8 +762,9 @@
 
     function bind(video) {
         if (target === video && source === video.currentSrc) {
-            if (!bar) applyDefaults();
+            const wasMounted = bar?.isConnected;
             showBar();
+            if (wasMounted !== bar?.isConnected) applyDefaults();
             recordReel();
             return;
         }
@@ -564,11 +775,11 @@
         lastTime = lastSampleAt = undefined;
         mediaEvents = new AbortController();
         const options = {signal: mediaEvents.signal};
-        for (const name of ['pause', 'ratechange', 'volumechange', 'durationchange', 'seeked']) {
+        for (const name of ['play', 'pause', 'canplay', 'ratechange', 'volumechange', 'durationchange', 'seeked']) {
             video.addEventListener(name, update, options);
         }
         video.addEventListener('timeupdate', () => {
-            update();
+            scheduleProgress();
             const now = performance.now();
             if (!config.auto_advance || !onPager() || video.seeking) return;
             if (nextSeekWasAutomatic || looped(video, now)) {
@@ -598,68 +809,235 @@
         }, options);
         video.addEventListener('emptied', () => { if (target === video) resetTarget(); }, options);
         seen = new IntersectionObserver(entries => {
-            if (entries[0]?.isIntersecting === false) resetTarget();
+            if (target === video && entries[0]?.isIntersecting === false) resetTarget();
         });
         seen.observe(video);
-        applyDefaults();
         showBar();
+        applyDefaults();
         recordReel();
     }
 
     function onMedia(event) {
+        if (page.reelView?.active) return;
         const video = event.target;
+        if (target && (scrubbing || hold?.video === target) && video !== target) return;
+        const sameVideo = target === video && source === video.currentSrc;
+        if (sameVideo && bar?.isConnected && event.type === 'playing') {
+            recordReel();
+            return;
+        }
         if (blocked || !visible(video, config.auto_advance && onPager())) return;
+        if (target !== video && event.type === 'loadedmetadata' && target && !target.paused && visible(target)) return;
         if (event.type === 'play' && config.no_autoplay && location.pathname === '/' && video.closest('article,[role="article"]') &&
             !video.controls && trustedVideo !== video && performance.now() - gestureAt > 1000) {
             video.pause();
         }
+        if (sameVideo && bar?.isConnected && event.type === 'play') return;
         bind(video);
     }
 
     function currentVideo(allowCovered = false) {
-        const region = reelLayout()?.scrollport || document.querySelector('main,[role="main"]');
-        return Array.from(region?.querySelectorAll('video') || []).slice(0, 16)
-            .find(video => visible(video, allowCovered));
+        const layout = reelLayout();
+        if (onPager() && layout?.scrollport) {
+            const video = layout.currentCard()?.querySelector('video');
+            if (video && visible(video, allowCovered)) return video;
+            return allowCovered && visible(target, true) ? target : null;
+        }
+        if (target && !target.paused && visible(target, allowCovered)) return target;
+        const region = document.querySelector('main,[role="main"]') || document.body;
+        const videos = Array.from(region?.querySelectorAll('video') || []).slice(0, 16);
+        return videos.find(video => !video.paused && visible(video, allowCovered)) ||
+            videos.find(video => visible(video, allowCovered));
     }
 
     function scheduleScan() {
         if (frame !== undefined) return;
         frame = requestAnimationFrame(() => {
             frame = undefined;
-            if (blocked || document.hidden || !routeOK()) return;
+            if (blocked || document.hidden || !routeOK() || page.reelView?.active) return;
+            if (target && (scrubbing || hold?.video === target) && visible(target)) return;
             const video = currentVideo(config.auto_advance && onPager());
             if (video) bind(video);
             else resetTarget();
         });
     }
 
+    function videoSurface(element, x, y) {
+        if (element.closest(blockedSurface)) return null;
+        if (page.reelView?.active) return element === page.reelView.video ? element : null;
+        const layout = reelLayout();
+        const stack = document.elementsFromPoint(x, y);
+        const video = videoUnder(x, y, element);
+        if (!video || video.controls || !visible(video)) return null;
+        if (onPager()) {
+            const bounds = video.getBoundingClientRect();
+            const center = (Math.max(0, bounds.top) + Math.min(innerHeight, bounds.bottom)) / 2;
+            if (Math.abs(center - innerHeight / 2) > innerHeight * .2) return null;
+        }
+        const bounds = video.getBoundingClientRect();
+        if (x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null;
+        const surface = layout?.cardFor(video) || video.closest(sitePlayer) || video.parentElement;
+        if (!stack.includes(video) && !surface?.contains(element)) return null;
+        const button = element.closest(playerControl);
+        if (!button) return video;
+        const label = (button.getAttribute('aria-label') || button.getAttribute('title') ||
+            button.querySelector('svg[aria-label]')?.getAttribute('aria-label') || '').trim();
+        const boundsOfControl = button.getBoundingClientRect();
+        const coversVideo = boundsOfControl.width >= bounds.width * .8 && boundsOfControl.height >= bounds.height * .8;
+        if (button.matches('a[href]')) {
+            return coversVideo && button.origin === location.origin &&
+                /^\/(?:[\w.]+\/)?(?:p|reels?|tv)\/[\w-]+\/?$/.test(button.pathname) &&
+                button.contains(video) ? video : null;
+        }
+        return /^(?:play|pause)(?: (?:video|reel))?$/i.test(label) ||
+            coversVideo && (!label || button.matches(sitePlayer)) ? video : null;
+    }
+
+    function showSpeedBadge(video) {
+        installPlayerStyle();
+        if (!speedBadge) {
+            speedBadge = document.createElement('div');
+            speedBadge.setAttribute('data-ig-browser-speed-hold', '');
+            speedBadge.setAttribute('role', 'status');
+            speedBadge.textContent = '2× speed';
+        }
+        const bounds = video.getBoundingClientRect();
+        speedBadge.style.left = Math.round((Math.max(0, bounds.left) + Math.min(innerWidth, bounds.right)) / 2) + 'px';
+        speedBadge.style.top = Math.round(Math.max(12, bounds.top + 16)) + 'px';
+        if (page.reelView?.active) return;
+        document.body?.append(speedBadge);
+    }
+
+    function centered(video, x) {
+        const bounds = video.getBoundingClientRect();
+        const left = Math.max(0, bounds.left);
+        const right = Math.min(innerWidth, bounds.right);
+        return right > left && Math.abs((x - left) / (right - left) - .5) <= .22;
+    }
+
+    function holdKind(video, x) {
+        if (!video || page.reelView?.active) return null;
+        // The center of a Reel pauses playback while held; the sides are the 2x target.
+        if (onReel() && centered(video, x)) return 'pause';
+        return config.fast_hold ? 'speed' : null;
+    }
+
+    function armHold(video, point, kind, isTouch) {
+        restoreHold();
+        if (video !== target) bind(video);
+        const events = new AbortController();
+        const threshold = kind === 'pause' ? 150 : 180;
+        const startedAt = performance.now();
+        const candidate = {video, kind, events, source: video.currentSrc, href: location.href,
+            x: point.clientX, y: point.clientY, id: isTouch ? point.identifier : point.pointerId,
+            rate: video.playbackRate, time: video.currentTime,
+            // Capture the state before Instagram reacts to the press.
+            resume: !video.paused && !video.ended, active: false};
+        hold = candidate;
+        const options = {capture: true, passive: true, signal: events.signal};
+        const ending = {...options, passive: false};
+        const isCurrent = () => hold === candidate && !blocked && !document.hidden &&
+            candidate.href === location.href && candidate.source === video.currentSrc && video.isConnected;
+        const surfaceVisible = () => visible(video) || page.reelView?.video === video;
+        function move(event) {
+            const position = isTouch ? event.touches[0] : event;
+            if (isTouch ? event.touches.length !== 1 || position.identifier !== candidate.id : position.pointerId !== candidate.id) return;
+            if (Math.hypot(position.clientX - candidate.x, position.clientY - candidate.y) > 14) restoreHold();
+        }
+        // Instagram defers its timers while a touch is held, so the hold deadline runs on frames.
+        function watch() {
+            candidate.frame = undefined;
+            if (hold !== candidate) return;
+            if (performance.now() - startedAt < threshold) {
+                candidate.frame = requestAnimationFrame(watch);
+                return;
+            }
+            activate();
+        }
+        function activate() {
+            if (hold !== candidate) return;
+            cancelAnimationFrame(candidate.frame);
+            candidate.frame = undefined;
+            if (!isCurrent() || !surfaceVisible()) return restoreHold();
+            candidate.time = video.currentTime;
+            if (kind === 'pause') {
+                candidate.active = true;
+                // Keep the held frame still even if Instagram restarts its player during the press.
+                video.addEventListener('play', () => {
+                    if (hold === candidate) video.pause();
+                }, {signal: events.signal});
+                if (!video.paused) video.pause();
+                return;
+            }
+            if (video.ended) return restoreHold();
+            candidate.rate = video.playbackRate;
+            candidate.active = true;
+            if (video.playbackRate !== 2) video.playbackRate = 2;
+            video.addEventListener('ratechange', () => {
+                if (isCurrent() && video.playbackRate !== 2) video.playbackRate = 2;
+            }, {signal: events.signal});
+            // Instagram can pause its player for the press; keep the held video running.
+            if (candidate.resume) {
+                video.addEventListener('pause', () => {
+                    if (isCurrent() && !video.ended && surfaceVisible()) void video.play().catch(() => {});
+                }, {signal: events.signal});
+                if (video.paused && !video.ended) void video.play().catch(() => {});
+            }
+            showSpeedBadge(video);
+        }
+        function finish(event) {
+            const point = isTouch ? Array.from(event.changedTouches).find(touch => touch.identifier === candidate.id) : event;
+            if (!point || !isTouch && point.pointerId !== candidate.id) return;
+            if (candidate.active) {
+                // The press was consumed by the hold; keep it from reaching Instagram's tap handlers.
+                suppressedTap = {href: candidate.href, x: point.clientX, y: point.clientY, until: performance.now() + 650};
+                if (event.cancelable) event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+            restoreHold();
+        }
+        window.addEventListener(isTouch ? 'touchmove' : 'pointermove', move, options);
+        window.addEventListener(isTouch ? 'touchend' : 'pointerup', finish, ending);
+        window.addEventListener(isTouch ? 'touchcancel' : 'pointercancel', () => restoreHold(), options);
+        if (isTouch) window.addEventListener('pointerup', event => {
+            if (event.pointerType === 'touch' && candidate.active && heldAt(event.clientX, event.clientY)) {
+                if (event.cancelable) event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        }, ending);
+        candidate.frame = requestAnimationFrame(watch);
+    }
+
     function onDown(event) {
         if (!event.isTrusted || blocked) return;
         cancelNextPlayback();
         gestureAt = performance.now();
+        suppressedTap = undefined;
         if (!event.isPrimary) { restoreHold(); lastTap = undefined; return; }
-        if (hold) restoreHold();
         const element = event.target;
         if (!(element instanceof Element)) return;
-        if (bar && !bar.contains(element) && !playerRow.hidden) revealControls(false);
-        if (element.closest(control)) return;
-        const video = document.elementsFromPoint(event.clientX, event.clientY).find(node => node instanceof HTMLVideoElement);
-        if (!video || !visible(video)) return;
+        if (bar?.isConnected && !bar.contains(element) && !playerRow.hidden) revealControls(false);
+        if (event.pointerType === 'touch' && (config.fast_hold || onReel())) return;
+        if (!config.fast_hold && !config.no_autoplay && !onReel()) return;
+        const video = videoSurface(element, event.clientX, event.clientY);
+        if (!video) return;
         trustedVideo = video;
-        if (!config.fast_hold || event.button !== 0 || !event.isPrimary || video.paused ||
-            page.gestures?.claimReelHold(event.clientX)) return;
-        const candidate = {video, id: event.pointerId, x: event.clientX, y: event.clientY, rate: video.playbackRate};
-        candidate.timer = setTimeout(() => {
-            if (hold !== candidate || !visible(video) || blocked) return;
-            video.playbackRate = 2;
-            holdPlayed = true;
-        }, 220);
-        hold = candidate;
+        const kind = holdKind(video, event.clientX);
+        if (kind && event.button === 0) armHold(video, event, kind, false);
     }
 
-    function onMove(event) {
-        if (hold?.id !== event.pointerId) return;
-        if (Math.hypot(event.clientX - hold.x, event.clientY - hold.y) > 10) restoreHold();
+    function onTouchStart(event) {
+        if (!event.isTrusted || blocked) return;
+        restoreHold();
+        if ((!config.fast_hold && !onReel()) || event.touches.length !== 1 || !(event.target instanceof Element) ||
+            Math.abs((visualViewport?.scale || 1) - 1) > .02) return;
+        const touch = event.touches[0];
+        if (touch.clientX < 18 || touch.clientX > innerWidth - 18) return;
+        const video = videoSurface(event.target, touch.clientX, touch.clientY);
+        if (!video) return;
+        trustedVideo = video;
+        const kind = holdKind(video, touch.clientX);
+        if (kind) armHold(video, touch, kind, true);
     }
 
     function blockDoubleTap(event) {
@@ -770,28 +1148,22 @@
     function attach() {
         listeners = new AbortController();
         const options = {capture: true, passive: true, signal: listeners.signal};
+        const capture = {...options, passive: false};
         for (const name of ['play', 'playing', 'loadedmetadata']) document.addEventListener(name, onMedia, options);
-        document.addEventListener('pointerdown', onDown, options);
-        for (const type of ['touchstart', 'wheel']) {
-            document.addEventListener(type, event => {
-                if (!event.isTrusted || !config.auto_advance || !reelLayout()?.scrollport) return;
-                cancelNextPlayback();
-                gestureAt = performance.now();
-            }, options);
-        }
-        document.addEventListener('pointermove', onMove, options);
-        for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, restoreHold, options);
-        document.addEventListener('dblclick', blockDoubleTap, {...options, passive: false});
-        document.addEventListener('click', event => {
-            blockDoubleTap(event);
-            const tap = suppressedTap;
+        window.addEventListener('pointerdown', onDown, options);
+        window.addEventListener('touchstart', onTouchStart, options);
+        document.addEventListener('wheel', event => {
+            if (!event.isTrusted || !config.auto_advance || !reelLayout()?.scrollport) return;
+            cancelNextPlayback();
+            gestureAt = performance.now();
+        }, options);
+        window.addEventListener('contextmenu', suppressHoldActivation, capture);
+        window.addEventListener('dblclick', blockDoubleTap, capture);
+        window.addEventListener('click', event => {
+            const stopped = suppressHoldActivation(event);
             suppressedTap = undefined;
-            if (tap && event.isTrusted && performance.now() - tap.at < 350 &&
-                (event.target === tap.video || document.elementsFromPoint(event.clientX, event.clientY).includes(tap.video))) {
-                event.preventDefault();
-                event.stopImmediatePropagation();
-            }
-        }, {...options, passive: false});
+            if (!stopped) blockDoubleTap(event);
+        }, capture);
         document.addEventListener('scrollend', scheduleScan, options);
     }
 
@@ -801,6 +1173,7 @@
             cancelNextPlayback();
             lastTime = lastSampleAt = undefined;
         }
+        if (!value.fast_hold && hold?.kind === 'speed') restoreHold();
         config = value;
         blocked = value.suspended === true;
         if (blocked) {
@@ -814,11 +1187,12 @@
             trustedVideo = lastReel = lastTap = undefined;
             seekAt = -Infinity;
         }
-        const watchingPlayback = config.video_controls || config.fast_hold || config.no_double_like ||
+        const watchingPlayback = onReel() || config.video_controls || config.fast_hold || config.no_double_like ||
             config.no_autoplay && location.pathname === '/' || config.auto_advance && onPager() ||
             config.reel_counter && window.__igBrowserTabNavigation?.isReels();
         if (routeOK() && watchingPlayback) {
             if (!listeners) attach();
+            showBar();
             applyDefaults();
             scheduleScan();
         } else {
@@ -841,6 +1215,18 @@
 
     page.player = {
         suspend,
+        claimsHold(x, y) {
+            return !!hold && Math.hypot(x - hold.x, y - hold.y) < 12;
+        },
+        ownsPress(x, y, width, height) {
+            return heldAt(x * innerWidth / width, y * innerHeight / height);
+        },
+        reelViewChanged() {
+            cancelAdvance();
+            cancelNextPlayback();
+            if (page.reelView.active) detachBar();
+            else scheduleScan();
+        },
         toggle() {
             if (blocked || page.settings.suspended || !routeOK() || document.hidden) return false;
             const video = target && visible(target) ? target : currentVideo();
@@ -866,6 +1252,7 @@
         cancelNextPlayback();
         resetTarget();
         stopStory();
+        speedBadge?.remove();
         playerStyle?.remove();
     });
 })();

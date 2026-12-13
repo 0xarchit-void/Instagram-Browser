@@ -31,6 +31,10 @@ internal object InstagramLinks {
 
     fun isReelPager(uri: Uri) = SiteRules.hasWebIntegrations(uri) && reelPagerPath.matches(uri.encodedPath.orEmpty())
 
+    fun isReel(uri: Uri) = isReelPager(uri) || cleanShareable(uri)?.pathSegments?.let { parts ->
+        parts.size in 2..3 && parts[parts.lastIndex - 1] == "reel"
+    } == true
+
     fun profileHandle(uri: Uri): String? {
         if (!SiteRules.hasWebIntegrations(uri)) return null
         val parts = uri.encodedPath.orEmpty().trim('/').split('/')

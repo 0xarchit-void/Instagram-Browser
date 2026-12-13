@@ -61,6 +61,8 @@ internal class BrowserSession(
     private var focusLocked = false
     private var signalsAttached = false
     private var playbackKept = false
+    var reelViewOpen = false
+        private set
     private val playerSuspended get() = !foreground || covered || focusLocked
     private var resolvingBack = false
     @Volatile private var preferences = BrowserPreferences(mapOf(Option.ORIGINAL to true))
@@ -69,7 +71,7 @@ internal class BrowserSession(
         fun read(file: String) = container.context.assets.open(file).bufferedReader().use { it.readText() }
         pageAssets = listOf("page-runtime.js", "browser-tools.js").joinToString("\n", transform = ::read)
         for (file in listOf("feed-scroll.js", "tab-navigation.js", "reels-layout.js", "reels-motion.js", "reels-ads.js",
-            "declutter.js", "video-controls.js", "site-details.js", "optional-media.js", "touch-gestures.js")) {
+            "declutter.js", "reel-view.js", "video-controls.js", "site-details.js", "optional-media.js", "touch-gestures.js")) {
             optionalAssets[file] = read(file)
         }
         mediaMenu.prepareScript()
@@ -186,7 +188,14 @@ internal class BrowserSession(
         touchPoint = null
         pageGeneration++
         resolvingBack = false
+        setReelViewOpen(false)
         recoverChrome()
+    }
+
+    private fun setReelViewOpen(value: Boolean) {
+        if (reelViewOpen == value) return
+        reelViewOpen = value
+        browserChanged()
     }
 
     private fun commitPage(view: WebView, url: String) {
@@ -204,7 +213,10 @@ internal class BrowserSession(
         if (webView != null) return
         val view = try {
             val created = WebView(container.context)
-            WebView.setWebContentsDebuggingEnabled(false)
+            // Only debuggable builds expose inspection for the local WebView fixtures.
+            val debuggable = container.context.applicationInfo.flags and
+                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+            WebView.setWebContentsDebuggingEnabled(debuggable)
             created
         } catch (_: RuntimeException) {
             error("Android System WebView is unavailable. Enable or update it, then try again.")
@@ -276,6 +288,7 @@ internal class BrowserSession(
         if (styleChanged) configureScripts(view)
         val original = updated[Option.ORIGINAL]
         if (original && !previous[Option.ORIGINAL]) {
+            setReelViewOpen(false)
             view.evaluateJavascript("window.__igBrowserPage?.stop()", null)
             mediaMenu.stop(view)
             runtimeInstalled = false
@@ -318,6 +331,10 @@ internal class BrowserSession(
                     val enabled = data.opt("enabled") as? Boolean ?: return@addWebMessageListener
                     if (preferences[Option.AUTO_ADVANCE] != enabled) reelAutoScrollChanged(enabled)
                 }
+                "reel-view" -> if (InstagramLinks.isReel(page.uri)) {
+                    val open = data.opt("active") as? Boolean ?: return@addWebMessageListener
+                    setReelViewOpen(open)
+                }
                 "reel" -> if (preferences.modifies(Option.REEL_COUNTER)) {
                     data.optString("id").takeIf(reelId::matches)?.let(reelViewed)
                 }
@@ -337,6 +354,7 @@ internal class BrowserSession(
         if (reels) {
             add("reels-layout.js")
             add("reels-motion.js")
+            if (InstagramLinks.isReel(page.uri)) add("reel-view.js")
             if (preferences[Option.ADS]) add("reels-ads.js")
         }
         if (reels && preferences[Option.REEL_HOLD_MENU] ||
@@ -351,7 +369,7 @@ internal class BrowserSession(
         if (preferences[Option.PROMOTIONS] && preferences[Option.DECLUTTER]) add("app-prompt")
         val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.FAST_HOLD, Option.NO_DOUBLE_LIKE)
         val mediaRoute = route == null || reels || route in setOf("p", "tv", "explore") || parts.getOrNull(1) == "p"
-        val usesVideoTools = mediaRoute && videoOptions.any { preferences[it] } ||
+        val usesVideoTools = InstagramLinks.isReel(page.uri) || mediaRoute && videoOptions.any { preferences[it] } ||
             route == null && preferences[Option.NO_AUTOPLAY] ||
             reels && preferences[Option.REEL_COUNTER] ||
             InstagramLinks.isReelPager(page.uri) && preferences[Option.AUTO_ADVANCE] ||
@@ -376,6 +394,7 @@ internal class BrowserSession(
             .put("save_playback", signalsAttached && allowed)
             .put("auto_scroll_on", container.context.getString(R.string.reels_auto_scroll_on))
             .put("auto_scroll_off", container.context.getString(R.string.reels_auto_scroll_off))
+            .put("reel_full_page", container.context.getString(R.string.reel_full_page))
             .toString()
         val request = page to configuration
         if (applying == request) return
@@ -527,17 +546,24 @@ internal class BrowserSession(
         } else null
         val image = hit.type in setOf(WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
         if (link == null && !image) return false
-        val canHaveSiteGestures = InstagramLinks.isReelPager(page.uri) ||
+        val canHaveSiteGestures = preferences[Option.FAST_HOLD] || InstagramLinks.isReelPager(page.uri) ||
             page.uri.pathSegments.firstOrNull() == "reel" || page.uri.pathSegments.getOrNull(1) == "reel" ||
             privatePage && page.uri.pathSegments.getOrNull(1) == "t"
         if (canHaveSiteGestures && location != null && view.width > 0 && view.height > 0) {
             val (x, y) = location
-            return evaluateOnPage("window.__igBrowserPage?.gestures?.ownedPress($x,$y,${view.width},${view.height}) === true") {
-                if (it != "true" && !playerSuspended && pageContext == page) {
+            val point = "$x,$y,${view.width},${view.height}"
+            // Consume the press so the WebView does not start text selection or its own context UI
+            // while the page tracks the hold. The page decides whether to show its own actions.
+            evaluateOnPage(
+                "window.__igBrowserPage?.gestures?.ownedPress($point) || window.__igBrowserPage?.player?.ownsPress($point) || false"
+            ) {
+                if (it != "true" && !playerSuspended && pageContext == page && (link != null || image)) {
                     inspectContext(view, page, location, link, privatePage, hit.type)
                 }
             }
+            return true
         }
+        if (link == null && !image) return false
         return inspectContext(view, page, location, link, privatePage, hit.type)
     }
 
@@ -579,6 +605,12 @@ internal class BrowserSession(
 
     fun goBack(leaveBrowser: () -> Unit) {
         val view = webView ?: return
+        if (reelViewOpen) {
+            if (!evaluateOnPage("window.__igBrowserPage?.reelView?.close()") {
+                setReelViewOpen(false)
+            }) setReelViewOpen(false)
+            return
+        }
         if (resolvingBack) return
         cancelRetry()
         autoRetryUsed = false

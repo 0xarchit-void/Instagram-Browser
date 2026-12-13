@@ -833,7 +833,10 @@
         }
         const named = label => buttons.get(label);
         const nativeDownload = named('download') || named('download media');
-        if (nativeDownload && !reel) return true;
+        const page = window.__igBrowserPage;
+        const reelView = page?.reelView;
+        const canOpenReel = reelView?.eligible(payload.element) && !named('full-page view');
+        if (nativeDownload && !reel && !canOpenReel) return true;
         const reference = named('copy link') || named('copy profile url') || named('copy profile link') ||
             named('go to post') || named('save') || named('about this account') || named('cancel');
         if (!reference || !hasPostAction) return false;
@@ -841,7 +844,8 @@
         const reelPage = postLink?.origin === location.origin && permalinkKey(postLink.href) ? postLink.pathname : undefined;
         const justifyContent = getComputedStyle(reference).justifyContent;
         const minHeight = Math.max(44, Math.round(reference.getBoundingClientRect().height)) + 'px';
-        const cancel = named('cancel');
+        const cancel = named('cancel') || named('close') ||
+            dialog.querySelector('button[aria-label="Close" i],[role="button"][aria-label="Close" i]');
         const dismiss = () => {
             if (cancel?.isConnected) cancel.click();
         };
@@ -872,6 +876,20 @@
         }
         const autoScroll = makeAutoScrollRow(dialog, payload, reel, buttons, makeRow);
         if (autoScroll) rows.append(autoScroll);
+        if (canOpenReel) {
+            const fullPage = makeRow('Full-page view', page.settings.reel_full_page);
+            const source = sourceOf(payload.element);
+            const menuAttempt = attempt;
+            fullPage.addEventListener('click', event => {
+                if (!event.isTrusted || !dialog.isConnected || attempt !== menuAttempt ||
+                    location.href !== payload.href || page.generation !== payload.generation ||
+                    sourceOf(payload.element) !== source || !reelView.eligible(payload.element)) return;
+                event.stopPropagation();
+                dismiss();
+                reelView.open(payload.element);
+            });
+            rows.append(fullPage);
+        }
         if (nativeDownload) items.clear();
         let resolving = false;
         for (const type of items) {

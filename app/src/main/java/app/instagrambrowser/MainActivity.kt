@@ -92,6 +92,7 @@ class MainActivity : ComponentActivity() {
     private var waitingForPage = false
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var fullscreenControls: View? = null
+    private var reelViewOpen = false
     private var pipStarting = false
     private var pipAllowed = false
     private var preferences = BrowserPreferences()
@@ -121,7 +122,7 @@ class MainActivity : ComponentActivity() {
                 panels.isOpen -> panels.back()
                 usage.locked -> leaveFocusPage()
                 find != null -> closeFind()
-                browser.canGoBack -> browser.goBack { if (!moveTaskToBack(true)) finish() }
+                browser.reelViewOpen || browser.canGoBack -> browser.goBack { if (!moveTaskToBack(true)) finish() }
             }
         }
     }
@@ -307,7 +308,17 @@ class MainActivity : ComponentActivity() {
     private fun updateControls() {
         val hasPanel = panels.isOpen
         val fullscreen = fullscreenCallback != null
-        settingsButton.visibility = if (prefsReady && !keyboardVisible && !hasPanel && !fullscreen && !resetting && find == null) {
+        val fullPage = ::browser.isInitialized && browser.reelViewOpen
+        if (reelViewOpen != fullPage) {
+            reelViewOpen = fullPage
+            window.insetsController?.apply {
+                if (fullPage) {
+                    systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    hide(WindowInsets.Type.systemBars())
+                } else if (!fullscreen) show(WindowInsets.Type.systemBars())
+            }
+        }
+        settingsButton.visibility = if (prefsReady && !keyboardVisible && !hasPanel && !fullscreen && !fullPage && !resetting && find == null) {
             View.VISIBLE
         } else View.INVISIBLE
         if (::browser.isInitialized) {
@@ -330,7 +341,7 @@ class MainActivity : ComponentActivity() {
 
     private fun updateBack() {
         val enabled = panels.isOpen || fullscreenCallback != null || usage.locked || find != null ||
-            (::browser.isInitialized && browser.canGoBack)
+            (::browser.isInitialized && (browser.reelViewOpen || browser.canGoBack))
         if (back.isEnabled != enabled) back.isEnabled = enabled
     }
 

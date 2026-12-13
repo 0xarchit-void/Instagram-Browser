@@ -14,7 +14,7 @@
     const tabLinks = 'a[href="/"],a[href="/explore/"],a[href="/reels/"],a[href="/direct/inbox/"],' +
         'a[href]:has(img[alt*="profile picture" i])';
     const editable = 'input,textarea,select,[contenteditable],[role="textbox"]';
-    const excluded = editable + ',[role="dialog"],[role="menu"]';
+    const excluded = editable + ',[role="dialog"],[role="menu"],[data-ig-browser-player],[data-ig-browser-reel-view]';
     let gesture;
     let swipeListeners;
     let transition = 0;
@@ -211,7 +211,7 @@
 
     function onStart(event) {
         gesture = undefined;
-        if (!event.isTrusted || event.touches.length !== 1 || !(event.target instanceof Element)) return;
+        if (!event.isTrusted || page.reelView?.active || event.touches.length !== 1 || !(event.target instanceof Element)) return;
         transition++;
         const path = currentTab();
         if ((!knownTabs.has(path) && !profilePath.test(path)) || event.target.closest(excluded)) return;
@@ -224,7 +224,7 @@
         const start = gesture;
         gesture = undefined;
         const current = currentTab();
-        if (!event.isTrusted || !start || event.touches.length || start.path !== current ||
+        if (!event.isTrusted || event.defaultPrevented || page.reelView?.active || !start || event.touches.length || start.path !== current ||
             event.timeStamp - start.at > 650) return;
         const touch = Array.from(event.changedTouches).find(point => point.identifier === start.touch.identifier);
         if (!touch) return;

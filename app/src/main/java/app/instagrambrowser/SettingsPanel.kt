@@ -171,6 +171,7 @@ internal class SettingsPanel(
             listOf("0", "25", "50", "75", "100").map { it to "$it% when supported" }, ::customPlayer)
         choice(TextSetting.VIDEO_REPEAT, "Repeat video", listOf("site" to "Instagram default", "loop" to "Loop", "once" to "Play once"), ::customPlayer)
         heading(R.string.settings_reels)
+        help(R.string.settings_gesture_hint)
         toggle(Option.AUTO_ADVANCE)
         toggle(Option.NO_DOUBLE_LIKE)
         heading(R.string.settings_other_media)
@@ -202,8 +203,7 @@ internal class SettingsPanel(
         heading(R.string.settings_gestures)
         toggle(Option.SWIPE_TABS)
         toggle(Option.MESSAGE_GESTURES)
-        toggle(Option.REEL_HOLD_MENU)
-        if (draft[Option.FAST_HOLD]) help(R.string.settings_gesture_hint)
+        toggle(Option.REEL_HOLD_MENU) { enhanced() && !draft[Option.FAST_HOLD] }
         toggle(Option.PULL_REFRESH)
         toggle(Option.CAROUSEL_DRAG)
         heading(R.string.settings_tabs)
