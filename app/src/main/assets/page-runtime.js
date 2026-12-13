@@ -11,6 +11,15 @@
     let generation;
     let active = true;
 
+    // Instagram's scrollbars are visually noisy next to the content. Scrolling still works;
+    // only the bar and thumb are hidden.
+    const chromeStyle = document.createElement('style');
+    chromeStyle.textContent = `
+        ::-webkit-scrollbar { width: 0 !important; height: 0 !important; }
+        html, body { scrollbar-width: none !important; -ms-overflow-style: none !important; }
+    `;
+    (document.head || document.documentElement).append(chromeStyle);
+
     const publish = () => {
         for (const update of listeners) update(settings);
     };

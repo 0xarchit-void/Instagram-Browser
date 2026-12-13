@@ -30,8 +30,15 @@
     let playerHost;
     let playerStyle;
     let playerRow;
+    let utilityRow;
+    let cleanButton;
+    let collapseButton;
     let volumeHint;
     let columnHeight;
+    let cleanView = false;
+    let collapsed = false;
+    let hiddenChrome = [];
+    let columnObserver;
     let storyHold;
     let scrubbing = false;
     let seekPointer;
@@ -130,7 +137,12 @@
         sound: '<path d="M4 9v6h4l4 4V5L8 9zm12-1a6 6 0 0 1 0 8m2.5-10.5a9 9 0 0 1 0 13"/>',
         mute: '<path d="M4 9v6h4l4 4V5L8 9zm12 1 5 5m0-5-5 5"/>',
         repeat: '<path d="M17 2.5 21 6.5 17 10.5"/><path d="M3 12.5V11a4 4 0 0 1 4-4h14"/>' +
-            '<path d="M7 21.5 3 17.5 7 13.5"/><path d="M21 11.5V13a4 4 0 0 1-4 4H3"/>'
+            '<path d="M7 21.5 3 17.5 7 13.5"/><path d="M21 11.5V13a4 4 0 0 1-4 4H3"/>',
+        eye: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>',
+        eyeOff: '<path d="M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>' +
+            '<path d="M3 3l18 18"/>',
+        chevronDown: '<path d="M6 9l6 6 6-6"/>',
+        chevronUp: '<path d="M6 15l6-6 6 6"/>'
     };
 
     function setIcon(node, name, label) {
@@ -143,6 +155,12 @@
     }
 
     function updateProgress() {
+        // Instagram can re-render the info column and drop our row; re-attach on the next frame.
+        if (bar && !bar.isConnected) {
+            detachBar();
+            if (target && !blocked && config.video_controls) scheduleScan();
+            return;
+        }
         if (!bar?.isConnected || !target) return;
         const duration = Number.isFinite(target.duration) ? target.duration : 0;
         const position = scrubbing ? seek.valueAsNumber : target.currentTime;
@@ -218,6 +236,8 @@
     function activate(button, action) {
         let press;
         const release = () => { press = undefined; };
+        // A tap runs the action exactly once, on the click the WebView still fires for touch.
+        // Acting on pointerup as well made every control run twice and cancel itself out.
         button.addEventListener('pointerdown', event => {
             if (!event.isTrusted || !event.isPrimary || event.button > 0) return;
             press = {id: event.pointerId, x: event.clientX, y: event.clientY};
@@ -234,7 +254,6 @@
             event.preventDefault();
             event.stopPropagation();
             button.blur();
-            action();
         }, {capture: true, passive: false});
         button.addEventListener('pointercancel', release, {capture: true, passive: true});
         button.addEventListener('lostpointercapture', release, {capture: true, passive: true});
@@ -244,14 +263,9 @@
             event.stopPropagation();
             action();
         });
-        // A trusted tap already ran on pointerup; keep its click away from Instagram.
-        // Assistive technology synthesizes a click with detail 0, which still needs the action.
         button.addEventListener('click', event => {
             event.stopPropagation();
-            if (event.detail !== 0) {
-                event.preventDefault();
-                return;
-            }
+            event.preventDefault();
             action();
         });
     }
@@ -301,6 +315,18 @@
             }
             [data-ig-browser-player][data-overlay][data-reel] { inset-inline-end:58px; }
             [data-ig-browser-player] [hidden] { display:none !important; }
+            /* The utility strip keeps reachable buttons when the row or the chrome is hidden. */
+            [data-ig-browser-player] [data-player-utility] { display:flex; align-items:center; gap:1px; }
+            [data-ig-browser-player] [data-player-utility] button:last-child { margin-inline-start:auto; }
+            [data-ig-browser-player][data-collapsed] input[type="range"],
+            [data-ig-browser-player][data-collapsed] [data-player-row] { display:none; }
+            [data-ig-browser-player][data-clean] [data-player-utility] { margin-inline-start:0; }
+            [data-ig-browser-player][data-clean] {
+                position:fixed; z-index:2147483000; left:50%; bottom:14px; transform:translateX(-50%);
+                width:auto; padding:0 4px;
+            }
+            [data-ig-browser-player][data-clean] input[type="range"],
+            [data-ig-browser-player][data-clean] [data-player-row] { display:none; }
             [data-ig-browser-player] button {
                 display:inline-grid; place-items:center; width:34px; height:34px; padding:0; color:inherit;
                 pointer-events:auto; border:0; background:transparent; border-radius:17px; cursor:pointer;
@@ -443,10 +469,81 @@
             update();
         }, 'repeat');
         repeat.setAttribute('aria-pressed', 'false');
+        cleanButton = makeButton('Hide the Reel interface', () => setCleanView(!cleanView), 'eye');
+        cleanButton.setAttribute('aria-pressed', 'false');
+        collapseButton = makeButton('Collapse the video controls', () => setCollapsed(!collapsed), 'chevronDown');
+        // These two stay reachable even when the rest of the row is hidden.
+        utilityRow = document.createElement('div');
+        utilityRow.setAttribute('data-player-utility', '');
+        utilityRow.append(cleanButton, collapseButton);
         playerRow.append(play, time, sound, rateButton, volume, repeat);
-        bar.append(seek, playerRow);
+        bar.append(seek, playerRow, utilityRow);
     }
-    function finishSeek(commit) {
+
+    // The eye hides Instagram's own chrome for the current Reel: no username, caption, audio,
+    // actions or player controls, just the video and the eye itself to bring them back.
+    const named = node => ((node.getAttribute('aria-label') || node.getAttribute('title') ||
+        node.querySelector('svg[aria-label]')?.getAttribute('aria-label') || '') || '').trim();
+
+    function reelActionColumn(card) {
+        const actions = [...card.querySelectorAll('[role="button"],button')].filter(node => {
+            const bounds = node.getBoundingClientRect();
+            if (bounds.width < 12 || bounds.bottom < 0 || bounds.top > innerHeight) return false;
+            return /^(?:like|unlike|comment|share|more\b)/i.test(named(node));
+        });
+        if (actions.length < 2) return null;
+        let node = actions[0];
+        while (node && node !== card && !actions.slice(1).every(other => node.contains(other))) node = node.parentElement;
+        return node && node !== card ? node : null;
+    }
+
+    function hideChrome(card) {
+        restoreChrome();
+        hiddenChrome = [reelInfoColumn(target), reelActionColumn(card)].filter(Boolean);
+        for (const node of hiddenChrome) node.style.display = 'none';
+    }
+
+    function restoreChrome() {
+        for (const node of hiddenChrome) node.style.removeProperty('display');
+        hiddenChrome = [];
+    }
+
+    function setCleanView(value) {
+        cleanView = value && !!target && !page.reelView?.active;
+        if (cleanButton) {
+            setIcon(cleanButton, cleanView ? 'eyeOff' : 'eye', cleanView ? 'Show the Reel interface' : 'Hide the Reel interface');
+            cleanButton.setAttribute('aria-pressed', String(cleanView));
+            cleanButton.blur();
+        }
+        if (!cleanView) {
+            restoreChrome();
+            showBar();
+            return;
+        }
+        const card = reelLayout()?.cardFor(target);
+        if (!card) { cleanView = false; return; }
+        // Move the bar out of the hidden column so the eye stays reachable over the video.
+        bar.removeAttribute('data-overlay');
+        bar.setAttribute('data-clean', '');
+        bar.style.removeProperty('--ig-video-inset');
+        playerHost = undefined;
+        columnHeight = undefined;
+        document.body?.append(bar);
+        hideChrome(card);
+    }
+
+    function setCollapsed(value) {
+        collapsed = value;
+        if (collapseButton) {
+            setIcon(collapseButton, collapsed ? 'chevronUp' : 'chevronDown',
+                collapsed ? 'Expand the video controls' : 'Collapse the video controls');
+            collapseButton.setAttribute('aria-pressed', String(collapsed));
+            collapseButton.blur();
+        }
+        bar?.toggleAttribute('data-collapsed', collapsed);
+    }
+
+        function finishSeek(commit) {
         if (!scrubbing) return;
         scrubbing = false;
         seekPointer = undefined;
@@ -473,7 +570,10 @@
     function detachBar() {
         cancelAnimationFrame(progressFrame);
         progressFrame = undefined;
+        columnObserver?.disconnect();
+        columnObserver = undefined;
         finishSeek(false);
+        restoreChrome();
         bar?.remove();
         if (columnHeight) {
             columnHeight.style.maxHeight = '';
@@ -485,21 +585,25 @@
         volumeHint = undefined;
     }
 
-    // Instagram's Reel card keeps the username, caption and audio in a capped info column.
-    // The controls join that column so they read as part of the interface.
+    // The controls join Instagram's info column so they read as part of the interface. Anchor on the
+    // username, caption or audio row; the audio link is missing on some Reels.
     function reelInfoColumn(video) {
         const card = reelLayout()?.cardFor(video);
         if (!card || page.reelView?.active) return null;
         const frame = video.getBoundingClientRect();
-        const audio = [...card.querySelectorAll('a[href*="/reels/audio/"],a[href*="/audio/"]')].find(link => {
-            const bounds = link.getBoundingClientRect();
-            return bounds.width > 24 && bounds.bottom > frame.top && bounds.top < frame.bottom &&
-                bounds.left < frame.left + frame.width * .5;
+        const floor = frame.top + frame.height * .35;
+        const anchors = [...card.querySelectorAll('a[href*="/audio/"],a[href*="/reels/audio/"],a[href^="/"]')].filter(link => {
+            const box = link.getBoundingClientRect();
+            if (box.width < 20 || box.height < 8 || box.top < floor || box.top > frame.bottom) return false;
+            if (box.left > frame.left + frame.width * .5) return false;
+            const href = link.getAttribute('href') || '';
+            return /\/audio\//.test(href) || /^\/[a-z0-9._]{2,30}\/?$/.test(href);
         });
-        if (!audio) return null;
-        for (let node = audio.parentElement; node && node !== card; node = node.parentElement) {
-            const box = node.getBoundingClientRect();
-            if (box.width > 150 && box.height > 48 && node.querySelectorAll('a[href]').length >= 2) return node;
+        for (const anchor of anchors) {
+            for (let node = anchor.parentElement; node && node !== card; node = node.parentElement) {
+                const box = node.getBoundingClientRect();
+                if (box.width > 150 && box.height > 48 && node.querySelectorAll('a[href]').length >= 2) return node;
+            }
         }
         return null;
     }
@@ -510,6 +614,21 @@
             return;
         }
         if (!bar) makeBar();
+        if (cleanView) {
+            // The bar floats over the video and Instagram's chrome stays hidden for this Reel.
+            if (bar.parentElement !== document.body) {
+                playerHost = undefined;
+                columnHeight = undefined;
+                document.body?.append(bar);
+            }
+            hideChrome(reelLayout()?.cardFor(target));
+            update();
+            return;
+        }
+        if (bar.hasAttribute('data-clean')) {
+            bar.removeAttribute('data-clean');
+            bar.style.removeProperty('--ig-video-inset');
+        }
         const column = reelInfoColumn(target);
         const host = column || (!nativeSeek(target) && visible(target) ? findPlayerHost(target) : null);
         if (!host) {
@@ -520,6 +639,13 @@
             detachBar();
             host.append(bar);
             playerHost = host;
+            // Instagram re-renders this column and can drop our row; watch and restore it.
+            columnObserver?.disconnect();
+            columnObserver = new MutationObserver(() => {
+                if (!bar || bar.isConnected || cleanView || blocked || !target) return;
+                if (reelLayout()?.cardFor(target)) showBar();
+            });
+            columnObserver.observe(host, {childList: true});
             if (column) {
                 bar.removeAttribute('data-overlay');
                 bar.removeAttribute('data-reel');
@@ -536,24 +662,27 @@
         }
         update();
     }
-    // Instagram pauses its player with deferred work that can land after a hold release and undo
-    // the resume. A few spaced retries restore playback without fighting the site for long.
+    // Instagram queues a pause for the press and it lands after the release, cancelling a play()
+    // that was called too early. Retries wait for that pause to land before playing again, so the
+    // release leaves the Reel playing instead of stuck.
     function guardResume(video, heldTime) {
         const startedAt = performance.now();
-        let last = 0;
         let attempts = 0;
-        const revive = event => {
-            if (event?.isTrusted === false) return;
+        let last = 0;
+        const revive = () => {
             if (!video.isConnected || video.ended || !video.paused) return;
             // A fresh press or a different Reel means the user moved on.
             if (performance.now() - gestureAt < 60 || Math.abs(video.currentTime - heldTime) > 8) return;
             const now = performance.now();
-            if (attempts >= 3 || now - startedAt > 2600 || now - last < 260) return;
+            if (attempts >= 4 || now - startedAt > 3000) return;
+            // Space the retries so Instagram's queued pause can land in between.
+            if (now - last < 380) return;
             attempts++;
             last = now;
             void video.play().catch(() => {});
         };
-        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(2600)});
+        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(3000)});
+        setTimeout(revive, 420);
     }
 
     function restoreHold() {
@@ -573,7 +702,7 @@
             if (video.playbackRate === 2) video.playbackRate = current.rate;
             // The hold plays at 2x, so normal playback continues at the previous rate on release.
             if (!document.hidden && !blocked && !video.ended) {
-                if (video.paused) void video.play().catch(() => {});
+                if (!video.paused) void video.play().catch(() => {});
                 guardResume(video, current.time);
             }
         } else if (current.kind === 'pause' && current.resume && !document.hidden && !blocked && !video.ended) {
@@ -1023,7 +1152,6 @@
         if (!event.isPrimary) { restoreHold(); lastTap = undefined; return; }
         const element = event.target;
         if (!(element instanceof Element)) return;
-        if (bar?.isConnected && !bar.contains(element)) resetTarget();
         if (event.pointerType === 'touch' && (config.fast_hold || onReel())) return;
         if (!config.fast_hold && !config.no_autoplay && !onReel()) return;
         const video = videoSurface(element, event.clientX, event.clientY);
@@ -1255,6 +1383,8 @@
     }, {signal: page.signal});
     page.onStop(() => {
         listeners?.abort();
+        columnObserver?.disconnect();
+        columnObserver = undefined;
         cancelAnimationFrame(frame);
         cancelNextPlayback();
         resetTarget();

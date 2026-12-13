@@ -323,7 +323,8 @@
             .map(item => ({...item, ...payload.details}))]};
     }
 
-    const storyRoute = () => /^\/stories\/(?:highlights|[a-z0-9._]{1,30})\/\d+\/?$/i.test(location.pathname);
+    // Instagram's story viewer uses both /stories/<name>/<id>/ and /stories/<name>/ forms.
+    const storyRoute = () => /^\/stories\/(?:highlights\/\d+|[a-z0-9._]{1,30}(?:\/\d+)?)\/?$/i.test(location.pathname);
     const directRoute = () => /^\/direct\/t\/[a-z0-9_-]+(?:\/|$)/i.test(location.pathname);
     const selection = () => ({items: [], href: location.href, generation});
     const sourceOf = element => element.currentSrc || element.src || '';
@@ -1016,10 +1017,35 @@
     }
 
     window.addEventListener('pagehide', cancelPending, {signal: lifetime.signal});
+    // A story has no options menu of its own on the web, so the hold hands the story media straight
+    // to the app's download sheet, the same way the native long press does for other media.
+    function storyMenu(media) {
+        if (generation === undefined || !(media instanceof HTMLImageElement || media instanceof HTMLVideoElement) ||
+            !media.isConnected) return false;
+        const geometry = new Map();
+        // The story viewer renders as a full-screen overlay outside the main landmark.
+        const main = media.closest('[role="dialog"],main,[role="main"]') || (() => {
+            for (let node = media.parentElement; node && node !== document.body; node = node.parentElement) {
+                const box = node.getBoundingClientRect();
+                if (box.width >= innerWidth * .9 && box.height >= innerHeight * .9) return node;
+            }
+            return null;
+        })();
+        if (!main || !main.contains(media)) return false;
+        const payload = downloadChoices(main, geometry, media);
+        if (!payload.element) return false;
+        const prepared = completeMedia(payload, undefined);
+        const message = stage(prepared);
+        if (!message.items?.length) return false;
+        bridge.postMessage(JSON.stringify(message));
+        return true;
+    }
+
     window.__igBrowserDownloadMenu = Object.freeze({
         inspectVisible,
         inspectAt,
         photoMusic,
+        storyMenu,
         watchOptions,
         verify,
         stop() {

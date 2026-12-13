@@ -5,6 +5,7 @@
 
     const threadPath = /^\/direct\/t\/[\w.%-]+\/?$/;
     const reelPath = /^\/(?:reels(?:\/(?!audio(?:\/|$))[\w-]+)?|(?:[\w.]+\/)?reel\/[\w-]+)\/?$/;
+    const storyPath = /^\/stories\/(?:highlights|[a-z0-9._]{1,30})\/\d+\/?$/i;
     const messageList = '[data-pagelet^="IGDMessagesList"],[data-pagelet^="IGDOpenMessageList"],' +
         '[data-scope="messages_table"],[aria-label^="Messages in conversation" i]';
     const messageRow = '[data-message-id],[role="group"][tabindex="-1"],[role="row"],[role="listitem"]';
@@ -21,6 +22,7 @@
     const messageChrome = /^(?:react(?: to|$)|reply(?: to|$)|forward(?: message|$)|copy(?: text|$)|unsend\b|edit message\b|(?:(?:open|view) (?:the )?)?profile(?: page| picture)?\b)/i;
     const attachmentControl = /^(?:(?:open|view|play|pause|watch) (?:this |the )?)?(?:shared |attached )?(?:photo|image|video|reel|post|story|attachment|voice (?:message|note)|audio|gif|sticker)(?:\b.*)?$/i;
     const reelMenuLabel = /^(?:more|more options|reel options|post options|options)$/i;
+    const shareLabel = /^share\b/i;
     let listeners;
     let route;
     let gesture;
@@ -35,6 +37,7 @@
     const selectionActive = () => window.getSelection()?.type === 'Range';
     const isThread = () => !!page.settings.message_gestures && threadPath.test(location.pathname);
     const isReel = () => !!page.settings.reel_hold_menu && reelPath.test(location.pathname);
+    const isStory = () => !!page.settings.reel_hold_menu && storyPath.test(location.pathname);
     const available = () => !suspended && !document.hidden && page.active && route === location.href;
     const pointIn = (node, x, y) => {
         const bounds = node.getBoundingClientRect();
@@ -134,19 +137,30 @@
         return null;
     }
 
+    // Instagram's own share sheet is the quickest path to recent contacts from the page, so a hold
+    // on the share button opens it. A plain tap still opens it the normal way.
+    function shareControl(element) {
+        const button = element.closest('[role="button"],button,a[href]');
+        return button && /^share\b/i.test(label(button)) ? button : null;
+    }
+
     function reelSurface(element, x, y) {
         if (page.player?.claimsHold(x, y)) return null;
         const link = element.closest('a,button,input,[role="slider"]');
         const action = element.closest('[role="button"]');
-        if (link || action && !/^(?:play|pause|play video|pause video)?$/i.test(label(action))) return null;
+        // A press on the share button is a hold gesture of its own; the rest of the card holds
+        // for the options menu.
+        const share = shareControl(element);
+        if (!share && (link || action && !/^(?:play|pause|play video|pause video)?$/i.test(label(action)))) return null;
         const video = document.elementsFromPoint(x, y).find(node => node instanceof HTMLVideoElement);
-        if (!visible(video) || video.controls) return null;
+        if (!video || video.controls || !visible(video)) return null;
         const layout = window.__igBrowserReelLayout;
         const card = layout?.cardFor(video);
         if (card) {
             if (!layout.isCurrent(card) || card.hasAttribute('data-ig-browser-sponsored-reel')) return null;
             const more = officialControl(card, reelMenuLabel);
-            return more ? {video, more, card, source: video.currentSrc} : null;
+            if (!more && !share) return null;
+            return {video, more, share, card, source: video.currentSrc, onShare: !!share};
         }
         if (/^\/reels(?:\/|$)/.test(location.pathname)) return null;
         for (let node = video.parentElement, depth = 0; node && depth < 12 && node !== document.body;
@@ -249,6 +263,21 @@
         current.surface = undefined;
     }
 
+    // A story hold opens the same download menu a Reel hold opens, using the story's own options.
+    function storySurface(element, x, y) {
+        if (page.player?.claimsHold(x, y)) return null;
+        const link = element.closest('a[href],button,input,[role="slider"]');
+        const action = element.closest('[role="button"]');
+        if (link || action && !/^(?:play|pause|play video|pause video)?$/i.test(label(action))) return null;
+        const media = document.elementsFromPoint(x, y).find(node => node instanceof HTMLVideoElement ||
+            node instanceof HTMLImageElement);
+        if (!media || !visible(media)) return null;
+        const container = media.closest('[role="dialog"],main,[role="main"]') || media.parentElement;
+        if (!container || container === document.body) return null;
+        const more = officialControl(container, reelMenuLabel);
+        return {media, more, container, source: media.currentSrc || media.src};
+    }
+
     function cancelGesture() {
         clearTimeout(gesture?.hold);
         if (gesture?.tracking || gesture?.surface?.isConnected) {
@@ -348,12 +377,38 @@
             }
             return;
         }
+        const story = current.story;
+        if (story) {
+            if (!story.container.isConnected || !story.container.contains(story.media) ||
+                (story.media.currentSrc || story.media.src) !== story.source) return;
+            const top = document.elementFromPoint(current.x, current.y);
+            if (!story.container.contains(top) || top.closest(dialog)) return;
+            // The story viewer has no options menu on the web; open the download sheet directly.
+            try { navigator.vibrate?.(12); } catch (_) {}
+            if (!window.__igBrowserDownloadMenu?.storyMenu(story.media)) {
+                const more = officialControl(story.container, reelMenuLabel);
+                if (more) {
+                    window.__igBrowserDownloadMenu?.watchOptions(more);
+                    more.click();
+                }
+            }
+            finishGesture(current);
+            return;
+        }
         const reel = current.reel;
-        if (!reel || !isReel() || !reel.card.contains(reel.video) || !visible(reel.more) ||
-            reel.video.currentSrc !== reel.source || !pointIn(reel.video, current.x, current.y) ||
-            officialControl(reel.card, reelMenuLabel) !== reel.more) return;
+        if (!reel || !isReel() || !reel.card.contains(reel.video) ||
+            reel.video.currentSrc !== reel.source || !pointIn(reel.video, current.x, current.y)) return;
         const top = document.elementFromPoint(current.x, current.y);
         if (!reel.card.contains(top) || top.closest(dialog)) return;
+        if (reel.onShare) {
+            // A hold on share opens Instagram's own share sheet, contacts and all.
+            if (!reel.share || !visible(reel.share) || officialControl(reel.card, shareLabel) !== reel.share) return;
+            try { navigator.vibrate?.(12); } catch (_) {}
+            reel.share.click();
+            finishGesture(current);
+            return;
+        }
+        if (!visible(reel.more) || officialControl(reel.card, reelMenuLabel) !== reel.more) return;
         window.__igBrowserDownloadMenu?.watchOptions(reel.more);
         reel.more.click();
         finishGesture(current);

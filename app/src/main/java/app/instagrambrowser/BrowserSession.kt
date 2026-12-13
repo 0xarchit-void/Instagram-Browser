@@ -51,6 +51,7 @@ internal class BrowserSession(
     private var loadingPage: String? = null
     private var failureUrl: String? = null
     private var lastErrorCategory = "none"
+    private var lastRemembered: String? = null
     private var findSearch = 0
     private var touchPoint: Pair<Float, Float>? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -199,10 +200,25 @@ internal class BrowserSession(
     }
 
     private fun commitPage(view: WebView, url: String) {
-        if (committedPage == url) return
+        if (committedPage == url) {
+            rememberPage(url)
+            return
+        }
         if (committedPage != null) invalidatePage()
         committedPage = url
+        rememberPage(url)
         pageContext?.let { applyRuntime(view, it) }
+    }
+
+    // Keep the page the reader was last on so the next session opens it instead of a blank
+    // home feed. The WebView keeps its own cache, so the reload is warm.
+    private fun rememberPage(url: String) {
+        if (url.isBlank() || url == lastRemembered) return
+        lastRemembered = url
+        runCatching {
+            container.context.getSharedPreferences(SESSION_STORE, android.content.Context.MODE_PRIVATE)
+                .edit().putString(LAST_PAGE, url).apply()
+        }
     }
 
     val canClearBrowserData get() = runCatching {
@@ -213,6 +229,8 @@ internal class BrowserSession(
         if (webView != null) return
         val view = try {
             val created = WebView(container.context)
+            // Instagram paints the whole page, so a dark backdrop keeps the load from flashing.
+            created.setBackgroundColor(0xFF0B0B0B.toInt())
             // Only debuggable builds expose inspection for the local WebView fixtures.
             val debuggable = container.context.applicationInfo.flags and
                 android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -255,7 +273,8 @@ internal class BrowserSession(
         configureSignals(view)
         mediaMenu.attach(view)
         if (link != null || saved == null || view.restoreState(saved) == null) {
-            load(view, link?.toString() ?: SiteRules.HOME)
+            // A cold start restores the last page, so the reader lands where they left off.
+            load(view, link?.toString() ?: lastPage() ?: SiteRules.HOME)
         }
     }
 
@@ -798,7 +817,18 @@ internal class BrowserSession(
         view.destroy()
     }
 
+    private fun lastPage(): String? {
+        if (lastRemembered != null) return lastRemembered
+        lastRemembered = runCatching {
+            container.context.getSharedPreferences(SESSION_STORE, android.content.Context.MODE_PRIVATE)
+                .getString(LAST_PAGE, null)?.takeIf { it.startsWith("https://") }
+        }.getOrNull()
+        return lastRemembered
+    }
+
     private companion object {
+        const val SESSION_STORE = "browser_session"
+        const val LAST_PAGE = "last_page"
         val accountRoutes = setOf("accounts", "challenge", "checkpoint", "oauth", "web")
         val reelId = Regex("[A-Za-z0-9_-]{5,32}")
         val playbackSettings = listOf(
