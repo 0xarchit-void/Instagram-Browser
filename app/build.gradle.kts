@@ -2,7 +2,35 @@ plugins {
     id("com.android.application") version "9.0.1"
 }
 
+// JavaScript assets ship minified (Terser via tools/minify-js.mjs); the sources under
+// src/main/assets stay readable and are never modified. The generated directory below
+// replaces the assets source set, so every variant packages the minified copies.
+val minifyJsAssets by tasks.registering(Exec::class) {
+    description = "Minifies JavaScript assets for the APK"
+    group = "build"
+    val inputDir = layout.projectDirectory.dir("src/main/assets")
+    val outputDir = layout.buildDirectory.dir("generated/assets/minified")
+    inputs.dir(inputDir)
+    outputs.dir(outputDir)
+    commandLine(
+        "node",
+        rootProject.file("tools/minify-js.mjs").absolutePath,
+        inputDir.asFile.absolutePath,
+        outputDir.get().asFile.absolutePath
+    )
+}
+
+tasks.matching { it.name != "minifyJsAssets" && (it.name.contains("Assets") || it.name.contains("Lint", ignoreCase = true)) }
+    .configureEach { dependsOn(minifyJsAssets) }
+
 android {
+    sourceSets {
+        getByName("main") {
+            assets.directories.clear()
+            assets.directories.add(layout.buildDirectory.dir("generated/assets/minified").get().asFile.absolutePath)
+        }
+    }
+
     namespace = "app.instagrambrowser"
     compileSdk = 36
 
