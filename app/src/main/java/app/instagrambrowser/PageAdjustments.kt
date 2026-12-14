@@ -14,10 +14,20 @@ internal object PageAdjustments {
         val css = buildString {
             if (!preferences[Option.ORIGINAL]) {
                 appendLine("""
-                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div,
-                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div > div {
+                    [data-ig-browser-reel-oversized] > div[style*="position: absolute"][style*="height: 100%"] > div > div,
+                    [data-ig-browser-reel-oversized] > div[style*="position: absolute"][style*="height: 100%"] > div > div > div:has(video) {
                         height: 100% !important;
                         max-height: 100% !important;
+                    }
+                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div > div:has(img):not(:has(video)) {
+                        height: 100% !important;
+                        max-height: 100% !important;
+                        margin-block: 0 !important;
+                    }
+                    [data-ig-browser-reel-scrollport] > div[style*="position: absolute"][style*="height: 100%"] > div > div:has(img):not(:has(video)) img {
+                        width: 100% !important;
+                        height: 100% !important;
+                        object-fit: cover !important;
                     }
                     [data-ig-browser-reel-scrollport][data-ig-browser-reel-swiping] [data-ig-browser-reel-overlay] {
                         opacity: 0 !important;

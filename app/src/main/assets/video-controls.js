@@ -40,12 +40,20 @@
     let cleanView = false;
     let collapsed = false;
     let hiddenChrome = [];
+    let hiddenFor;
+    let hiddenCard;
+    let eyeSpot;
+    let cleanNavButton;
+    let navSpot;
     let columnObserver;
+    let eyeObserver;
     let storyHold;
     let scrubbing = false;
     let seekPointer;
     let hold;
-    let speedBadge;
+    let immersive = [];
+    let immersiveBar = false;
+    let resumeGuard;
     let progressFrame;
     let lastProgress = -1;
     let gestureAt = -Infinity;
@@ -64,6 +72,9 @@
     let blocked = false;
     let frame;
     let trustedVideo;
+    let autoPaused;
+    let deliberatePaused;
+    let pendingUnmute;
     let suppressedTap;
     let lastTap;
 
@@ -102,6 +113,80 @@
             return box.width >= frame.width * .8 && box.height >= frame.height * .8;
         }
         return false;
+    }
+
+    // The container that holds a Reel together with its own interface (actions, audio credit).
+    // The pager card is preferred; anywhere else — a permalink, or the viewer a shared Reel
+    // opens over a conversation — the tightest single-video ancestor carrying the Reel's
+    // action labels or its audio link is that container. Feed cards are never consulted:
+    // callers gate this to Reel surfaces.
+    // Memoized per video+source: bind/showBar/update all ask for the context, and each
+    // uncached walk reads layout across ancestors — doing that mid-scroll is jank. The entry
+    // is revalidated cheaply (same element, same source, still contains the video).
+    let contextCache;
+    function reelContext(video) {
+        if (!(video instanceof HTMLVideoElement)) return null;
+        const cached = contextCache;
+        if (cached?.video === video && cached.source === video.currentSrc &&
+            cached.context?.isConnected && cached.context.contains(video)) return cached.context;
+        const context = resolveReelContext(video);
+        contextCache = context ? {video, source: video.currentSrc, context} : undefined;
+        return context;
+    }
+
+    function resolveReelContext(video) {
+        const card = reelLayout()?.cardFor(video);
+        if (card) return card;
+        for (let node = video.parentElement, depth = 0; node && depth < 10 && node !== document.body;
+            node = node.parentElement, depth++) {
+            if (node.matches?.('main,[role="main"]')) break;
+            let videos = 0;
+            for (const item of node.querySelectorAll('video')) if (++videos > 1) break;
+            if (videos !== 1) break;
+            const actions = new Set();
+            for (const control of Array.from(node.querySelectorAll('[role="button"],button')).slice(0, 48)) {
+                const match = /^(like|unlike|comment|share|more\b)/i.exec(named(control));
+                if (match) actions.add(match[1].toLowerCase() === 'unlike' ? 'like' : match[1].toLowerCase());
+            }
+            if (actions.size >= 2 || (actions.size >= 1 && node.querySelector('a[href*="/reels/audio/"],a[href*="/audio/"]'))) return node;
+        }
+        return null;
+    }
+
+    // Whether this video is the currently open Reel, wherever Instagram opened it. The signal
+    // is the mounted player itself: the current pager card, a large player inside a viewer
+    // dialog, or a Reel-context player on a Reel route or in a conversation. No URL pattern
+    // on its own is ever sufficient, and a conversation's inline previews never qualify.
+    function isActiveReel(video) {
+        if (!video || video.controls || page.reelView?.active) return false;
+        if (!visible(video)) return false;
+        const layout = reelLayout();
+        const card = layout?.cardFor(video);
+        if (card) return layout.isCurrent(card);
+        const area = visibleArea(video);
+        if (area >= innerWidth * innerHeight * .4 && video.closest(dialogShell)) return true;
+        const reelRoute = /^\/(?:reels(?:\/|$)|(?:[\w.]+\/)?reel\/[\w-]+)/i.test(location.pathname) ||
+            /^\/direct\/t\//.test(location.pathname);
+        return reelRoute && !!reelContext(video);
+    }
+
+    function activeReelVideo() {
+        // Cheap pre-filter so ordinary pages never pay visibility walks for non-Reels:
+        // outside the pager an active Reel is in a dialog or on a Reel route/thread.
+        const reelRoute = /^\/(?:reels(?:\/|$)|(?:[\w.]+\/)?reel\/[\w-]+)/i.test(location.pathname) ||
+            /^\/direct\/t\//.test(location.pathname);
+        let best = null;
+        let bestArea = 0;
+        for (const video of Array.from(document.querySelectorAll('video')).slice(0, 24)) {
+            if (video.controls || !video.isConnected || (!reelRoute && !video.closest(dialogShell))) continue;
+            if (!isActiveReel(video)) continue;
+            const area = visibleArea(video);
+            if (area > bestArea) {
+                best = video;
+                bestArea = area;
+            }
+        }
+        return best;
     }
 
     function visibleArea(video) {
@@ -199,7 +284,21 @@
     }
 
     function update() {
-        if (!bar?.isConnected || !target) return;
+        // A Reel can arrive frozen at rate 0 (Instagram's press-freeze state outliving the
+        // navigation that mounted it). Nobody is holding it then, so unfreeze it here —
+        // applyDefaults carries the repair and is a no-op in every healthy state.
+        if (target && target.playbackRate === 0 && !target.paused && !target.ended &&
+            !hold?.active && !scrubbing && !blocked) applyDefaults();
+        // A pause landing right after arrival (Instagram's tap-toggle from the navigation
+        // gesture itself) is not a deliberate pause of this Reel: resume it here, where
+        // the pause event reaches us. Deliberate pauses are marked first (see bind).
+        maybeResumeOnBind();
+        if (!bar?.isConnected || !target) {
+            // A detached clean-view bar re-attaches on the next scan (showBar always puts it
+            // back on the body); without this a paused Reel landing had no later event to heal it.
+            if (cleanView && bar && target && !blocked) scheduleScan();
+            return;
+        }
         seek.disabled = target.seekable.length === 0 || !Number.isFinite(target.duration) || target.duration <= 0;
         updateProgress();
         setIcon(play, target.paused ? 'play' : 'pause', target.paused ? 'Play' : 'Pause');
@@ -210,6 +309,18 @@
         if (volumeHint) volume.setAttribute('title', volumeHint);
         setIcon(repeat, 'repeat', target.loop ? 'Repeat · On' : 'Repeat · Off');
         if (repeat.getAttribute('aria-pressed') !== String(target.loop)) repeat.setAttribute('aria-pressed', String(target.loop));
+        // Media events are how a paged-to Reel announces it has settled: refresh the eye's
+        // spot and the hidden chrome then, not only when the bar is (re)shown. Once this
+        // target's chrome is hidden the cached card is reused — re-deriving it on every
+        // event is the walk that made the eye repaint randomly while paging.
+        if (cleanView && !blocked) {
+            const card = hiddenFor === target ? hiddenCard : reelContext(target);
+            if (card) {
+                stopWatchingForReelChrome();
+                hideChrome(card);
+                placeEye(card);
+            } else watchForReelChrome();
+        }
     }
 
     function remember(key, value) {
@@ -301,7 +412,7 @@
     }
 
     function reelFooterInset(video) {
-        const card = reelLayout()?.cardFor(video);
+        const card = reelContext(video);
         if (!card) return 0;
         const frame = video.getBoundingClientRect();
         let inset = 0;
@@ -385,11 +496,6 @@
                 background:#1c1f24e6 !important; font:600 12px/1.2 system-ui,sans-serif !important;
                 text-shadow:none !important; white-space:nowrap !important;
             }
-            [data-ig-browser-speed-hold] {
-                position:fixed; z-index:2147483000; transform:translateX(-50%); pointer-events:none;
-                border-radius:18px; padding:5px 11px; color:#fff; background:#171717b8;
-                font:600 13px system-ui,sans-serif;
-            }
         `;
         (document.head || document.documentElement).append(playerStyle);
     }
@@ -450,8 +556,12 @@
             if (!target) return;
             gestureAt = performance.now();
             trustedVideo = target;
+            if (autoPaused === target) autoPaused = undefined;
             if (target.paused) void target.play().catch(() => {});
-            else target.pause();
+            else {
+                deliberatePaused = target;
+                target.pause();
+            }
             update();
         }, 'play');
         time = document.createElement('span');
@@ -517,35 +627,142 @@
 
     // The eye takes the place of Instagram's Like button, so a mis-tap in the action column
     // restores the interface instead of acting on the Reel.
-    function placeEye(card) {
+    function likeBox(card) {
         const like = [...card.querySelectorAll('[role="button"],button')].find(node =>
             /^like\b|^unlike\b/i.test(named(node)) && node.getBoundingClientRect().width > 12);
-        const box = like ? like.getBoundingClientRect() : reelActionColumn(card)?.getBoundingClientRect();
-        if (!box || !box.width) {
+        return like ? like.getBoundingClientRect() : reelActionColumn(card)?.getBoundingClientRect();
+    }
+
+    // In clean view the eye takes the bottom navigation's Reels button: that spot never moves
+    // while Reels page above it, which is what makes the eye land in one consistent place
+    // even mid-scroll. Exiting clean view gives the button its place back and the eye returns
+    // to the player controls.
+    function findReelsNavButton() {
+        let best = null;
+        let bestTop = -1;
+        for (const link of document.querySelectorAll('a[href="/reels/"],a[href="/reels"]')) {
+            if (!link.getClientRects().length) continue;
+            const box = link.getBoundingClientRect();
+            if (box.width < 16 || box.height < 16 || box.bottom < innerHeight - 140) continue;
+            // A viewer dialog can cover the nav without moving it; the landmark (or a
+            // direct hit when nothing covers it) is what distinguishes the tab from an
+            // in-content link that happens to sit low on the page.
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            const hittable = hit && (link.contains(hit) || hit.closest?.('a') === link);
+            if (!hittable && !link.closest('nav,[role="navigation"]')) continue;
+            if (box.top > bestTop) {
+                best = link;
+                bestTop = box.top;
+            }
+        }
+        return best;
+    }
+
+    function restoreNavButton() {
+        if (cleanNavButton) cleanNavButton.style.removeProperty('visibility');
+        cleanNavButton = undefined;
+        navSpot = undefined;
+    }
+
+    // Anchor the eye to the Reels nav button, hiding that button (visibility keeps the nav
+    // layout intact). The spot is captured once per button element: scrolling Reels never
+    // moves the fixed nav, so the eye keeps the exact same coordinates until clean view ends.
+    function anchorEyeToNav() {
+        if (cleanNavButton?.isConnected && navSpot) return true;
+        const button = findReelsNavButton();
+        if (!button) return false;
+        restoreNavButton();
+        const box = button.getBoundingClientRect();
+        if (!box.width) return false;
+        cleanNavButton = button;
+        navSpot = {left: box.left, top: box.top, width: box.width, height: box.height};
+        button.style.setProperty('visibility', 'hidden');
+        return true;
+    }
+
+    function placeEye(card) {
+        if (anchorEyeToNav()) {
+            bar.style.left = Math.round(navSpot.left + navSpot.width / 2 - 17) + 'px';
+            bar.style.top = Math.round(navSpot.top + Math.max(0, navSpot.height / 2 - 17)) + 'px';
+            bar.style.bottom = 'auto';
+            bar.style.transform = 'none';
+            return;
+        }
+        let box = likeBox(card);
+        const onScreen = !!box?.width && box.bottom > 0 && box.top < innerHeight &&
+            box.right > 0 && box.left < innerWidth;
+        if (onScreen) eyeSpot = {card, left: box.left, top: box.top, width: box.width};
+        else if (eyeSpot?.card === card) {
+            // The action column is hidden in clean view, so its Like button measures zero;
+            // the spot captured while it was visible is where the eye belongs.
+            box = eyeSpot;
+        } else box = null;
+        // Mid-scroll the incoming Reel's Like button is off-screen; parking the eye at its
+        // transient coordinates is what made the eye vanish after paging. Off-screen (or
+        // missing) means the fallback spot, clamped on-screen once the card settles.
+        if (!box) {
             // Nothing to swap with; the eye floats clear of the system gesture area instead.
             bar.style.left = '';
             bar.style.top = '';
             bar.style.bottom = '';
+            bar.style.transform = '';
             return;
         }
-        bar.style.left = Math.round(box.left + box.width / 2 - 17) + 'px';
-        bar.style.top = Math.round(box.top) + 'px';
+        bar.style.left = Math.round(Math.max(0, Math.min(innerWidth - 34, box.left + box.width / 2 - 17))) + 'px';
+        bar.style.top = Math.round(Math.max(0, Math.min(innerHeight - 44, box.top))) + 'px';
         bar.style.bottom = 'auto';
+        bar.style.transform = 'none';
     }
 
-    // Idempotent: re-hiding the same nodes on every media event would flash Instagram's chrome
-    // back into view between the restore and the hide.
+    // While paging between Reels in clean view, the incoming card's interface may not have
+    // mounted yet. The eye stays attached at its fallback spot meanwhile; watch the surface
+    // the card mounts into and settle the eye (and the hidden chrome) on the first change.
+    function watchForReelChrome() {
+        if (eyeObserver || !target) return;
+        const scope = reelLayout()?.scrollport || target.closest(dialogShell) ||
+            document.querySelector('main,[role="main"]') || document.body;
+        if (!scope) return;
+        eyeObserver = new MutationObserver(() => {
+            eyeObserver?.disconnect();
+            eyeObserver = undefined;
+            scheduleScan();
+        });
+        eyeObserver.observe(scope, {childList: true, subtree: true});
+    }
+
+    function stopWatchingForReelChrome() {
+        eyeObserver?.disconnect();
+        eyeObserver = undefined;
+    }
+
+    // Idempotent per target: re-hiding the same nodes on every media event would flash
+    // Instagram's chrome back into view between the restore and the hide. The finders cannot
+    // rediscover nodes they have already hidden (their boxes measure zero), so the hidden set
+    // is remembered for the target and only re-derived when the Reel or its card changes —
+    // re-deriving blindly on every refresh made chrome and eye flicker between states.
     function hideChrome(card) {
-        const next = [reelInfoColumn(target), reelActionColumn(card)].filter(Boolean);
-        if (next.length === hiddenChrome.length && next.every((node, index) => node === hiddenChrome[index])) return;
+        if (hiddenChrome.length && hiddenFor === target &&
+            (!card || hiddenChrome.every(node => node.isConnected && card.contains(node)))) return;
+        const next = [reelInfoColumn(target), card ? reelActionColumn(card) : null]
+            .filter((node, index, nodes) => node && nodes.indexOf(node) === index);
         restoreChrome();
+        hiddenFor = target;
+        hiddenCard = card;
         hiddenChrome = next;
+        // Capture the eye's spot while the columns it swaps with are still measured.
+        const box = card ? likeBox(card) : null;
+        if (box?.width && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth) {
+            eyeSpot = {card, left: box.left, top: box.top, width: box.width};
+        }
         for (const node of hiddenChrome) node.style.display = 'none';
     }
 
     function restoreChrome() {
         for (const node of hiddenChrome) node.style.removeProperty('display');
         hiddenChrome = [];
+        hiddenFor = undefined;
+        hiddenCard = undefined;
+        eyeSpot = undefined;
     }
 
     function setCleanView(value) {
@@ -556,11 +773,13 @@
             cleanButton.blur();
         }
         if (!cleanView) {
+            stopWatchingForReelChrome();
+            restoreNavButton();
             restoreChrome();
             showBar();
             return;
         }
-        const card = reelLayout()?.cardFor(target);
+        const card = reelContext(target);
         if (!card) { cleanView = false; return; }
         // Move the bar out of the hidden column so the eye stays reachable over the video.
         bar.removeAttribute('data-overlay');
@@ -613,6 +832,7 @@
         progressFrame = undefined;
         columnObserver?.disconnect();
         columnObserver = undefined;
+        stopWatchingForReelChrome();
         finishSeek(false);
         restoreChrome();
         bar?.remove();
@@ -629,7 +849,7 @@
     // The controls join Instagram's info column so they read as part of the interface. Anchor on the
     // username, caption or audio row; the audio link is missing on some Reels.
     function reelInfoColumn(video) {
-        const card = reelLayout()?.cardFor(video);
+        const card = reelContext(video);
         if (!card || page.reelView?.active) return null;
         const frame = video.getBoundingClientRect();
         const floor = frame.top + frame.height * .35;
@@ -657,25 +877,32 @@
         if (!bar) makeBar();
         if (cleanView) {
             // The bar floats over the video and Instagram's chrome stays hidden for this Reel.
-            const card = reelLayout()?.cardFor(target);
-            if (bar.parentElement !== document.body && card) {
+            // It joins the body unconditionally: after paging, detachBar has removed it, and
+            // waiting for the incoming card to mount before re-attaching left the eye gone
+            // whenever that card was slow (or the video landed paused, with no later event).
+            const card = reelContext(target);
+            if (bar.parentElement !== document.body) {
                 playerHost = undefined;
                 columnHeight = undefined;
                 document.body?.append(bar);
             }
             if (card) {
+                stopWatchingForReelChrome();
                 hideChrome(card);
                 placeEye(card);
-            }
+            } else watchForReelChrome();
+            applyDefaults();
             update();
             return;
         }
         if (bar.hasAttribute('data-clean')) {
             bar.removeAttribute('data-clean');
+            restoreNavButton();
             bar.style.removeProperty('--ig-video-inset');
             bar.style.left = '';
             bar.style.top = '';
             bar.style.bottom = '';
+            bar.style.transform = '';
         }
         const column = reelInfoColumn(target);
         const host = column || (!nativeSeek(target) && visible(target) ? findPlayerHost(target) : null);
@@ -692,7 +919,7 @@
             columnObserver = new MutationObserver(() => {
                 if (!bar || bar.isConnected || cleanView || blocked) return;
                 // The Reel can change while the row is detached; retarget before re-attaching.
-                if (!target || !reelLayout()?.cardFor(target)) scheduleScan();
+                if (!target || !reelContext(target)) scheduleScan();
                 else showBar();
             });
             columnObserver.observe(host, {childList: true});
@@ -709,62 +936,104 @@
                 bar.toggleAttribute('data-reel', reelFooterInset(target) > 0);
             }
             lastProgress = -1;
+            // The bar only just became present: playback defaults (sound, frozen-rate
+            // repair) gate on it, so apply them now that it exists.
+            applyDefaults();
         }
         update();
     }
-    // Instagram queues a pause for the press and it lands after the release, cancelling a play()
-    // that was called too early. Retries wait for that pause to land before playing again, so the
-    // release leaves the Reel playing instead of stuck.
-    function guardResume(video, heldTime) {
-        const startedAt = performance.now();
-        let attempts = 0;
-        let last = 0;
-        const revive = () => {
-            if (!video.isConnected || video.ended || !video.paused) return;
-            // A fresh press or a different Reel means the user moved on.
-            if (performance.now() - gestureAt < 60 || Math.abs(video.currentTime - heldTime) > 8) return;
-            const now = performance.now();
-            if (attempts >= 4 || now - startedAt > 3000) return;
-            // Space the retries so Instagram's queued pause can land in between.
-            if (now - last < 380) return;
-            attempts++;
-            last = now;
-            void video.play().catch(() => {});
+    // While a Reel is held, nothing but the picture shows: Instagram's info column (username,
+    // caption, audio credit), its action column, and our own controls step aside, and every
+    // one of them returns on release. In clean view the eye button already hides the columns,
+    // so the hold hides only the bar itself there.
+    function enterImmersive(video) {
+        exitImmersive();
+        if (!cleanView) {
+            const context = reelContext(video);
+            immersive = [reelInfoColumn(video), context ? reelActionColumn(context) : null]
+                .filter((node, index, nodes) => node && nodes.indexOf(node) === index && !hiddenChrome.includes(node));
+            for (const node of immersive) node.style.display = 'none';
+        }
+        if (bar?.isConnected) {
+            bar.style.display = 'none';
+            immersiveBar = true;
+        }
+    }
+
+    function exitImmersive() {
+        for (const node of immersive) node.style.removeProperty('display');
+        immersive = [];
+        if (immersiveBar) {
+            bar?.style.removeProperty('display');
+            immersiveBar = false;
+        }
+    }
+
+    // Instagram can queue a single pause for the press itself; it lands after the release and
+    // would leave the Reel frozen on the frame it was playing. Answer that one late pause with
+    // one play() — no timers, no retries. The guard ends at the next press (a deliberate pause
+    // always starts with one, and press handlers clear it before Instagram sees the gesture),
+    // at target reset, or at teardown.
+    function clearResumeGuard() {
+        resumeGuard?.abort();
+        resumeGuard = undefined;
+    }
+
+    function armResumeGuard(video, rate) {
+        clearResumeGuard();
+        const guard = new AbortController();
+        resumeGuard = guard;
+        const repair = event => {
+            if (!event.isTrusted || resumeGuard !== guard || video.ended || blocked || document.hidden || hold) return;
+            if (video.playbackRate === 0) video.playbackRate = rate || 1;
+            if (video.paused) void video.play().catch(() => {});
         };
-        video.addEventListener('pause', revive, {signal: AbortSignal.timeout(3000)});
-        setTimeout(revive, 420);
+        video.addEventListener('pause', repair, {signal: guard.signal});
+        video.addEventListener('ratechange', repair, {signal: guard.signal});
+    }
+
+    // Turning Auto-play Reels back on resumes the Reel we paused for it — nothing else.
+    // A Reel the viewer paused deliberately (tap or player button) clears autoPaused in
+    // those handlers, so enabling Auto-play never overrides a deliberate pause.
+    function resumeAutoPaused() {
+        const video = autoPaused;
+        autoPaused = undefined;
+        if (!video?.isConnected || !video.paused || video.ended || blocked || document.hidden) return;
+        if (config.reel_autoplay === false || !visible(video)) return;
+        if (config.video_sound === 'unmute' && !video.muted) {
+            pendingUnmute = video;
+            if (target === video) setOverride('muted', true);
+            else video.muted = true;
+        }
+        void video.play().catch(() => {});
     }
 
     function restoreHold() {
         const current = hold;
         hold = undefined;
-        speedBadge?.remove();
+        exitImmersive();
         if (!current) return;
         cancelAnimationFrame(current.frame);
         current.events.abort();
         const video = current.video;
         const same = video.isConnected && video.currentSrc === current.source && current.href === location.href;
-        if (!current.active || !same) return;
-        // Instagram can leave the player frozen at a zero rate; undo that before anything else.
-        if (video.playbackRate === 0) video.playbackRate = current.rate;
-        if (current.kind === 'speed') {
-            if (video.playbackRate === 2) video.playbackRate = current.rate;
-            // The hold plays at 2x, so normal playback continues at the previous rate on release.
-            if (!document.hidden && !blocked && !video.ended) {
-                if (!video.paused) void video.play().catch(() => {});
-                guardResume(video, current.time);
+        if (current.active && same) {
+            // Instagram can freeze a held Reel at a zero rate. Restore the rate captured at
+            // the press only when it was actually zeroed — the hold itself never sets a rate.
+            // Its own release handlers run right after this capture handler and do the same,
+            // so both sides converge instead of fighting.
+            if (video.playbackRate === 0) video.playbackRate = current.rate || 1;
+            if (current.resume && !document.hidden && !blocked && !video.ended) {
+                if (video.paused) void video.play().catch(() => {});
+                armResumeGuard(video, current.rate);
             }
-        } else if (current.kind === 'pause' && current.resume && !document.hidden && !blocked && !video.ended) {
-            // Resuming from the held frame keeps playback continuous.
-            if (Number.isFinite(current.time) && Math.abs(video.currentTime - current.time) > .25) {
-                try { video.currentTime = current.time; } catch (_) {}
-            }
-            if (video.paused) void video.play().catch(() => {});
-            guardResume(video, current.time);
         }
-        // Whatever the hold left hidden or detached comes back with the release.
-        setCollapsed(false);
+        // Always put the controls back, even when Instagram swapped the player mid-hold:
+        // bailing out here is what left the bar (and playback) gone after a hold. A scan
+        // binds whatever player is mounted now.
         showBar();
+        if (config.video_controls && !bar?.isConnected) scheduleScan();
+        if (!same && current.active) scheduleScan();
         update();
     }
 
@@ -783,6 +1052,12 @@
 
     function resetTarget() {
         restoreHold();
+        clearResumeGuard();
+        clearTimeout(settleTimer);
+        if (!autoPaused?.isConnected) autoPaused = undefined;
+        if (!deliberatePaused?.isConnected) deliberatePaused = undefined;
+        if (!pendingUnmute?.isConnected) pendingUnmute = undefined;
+        if (blocked) restoreNavButton();
         cancelAdvance();
         seen?.disconnect();
         mediaEvents?.abort();
@@ -811,9 +1086,45 @@
         const enabled = config.video_controls && bar?.isConnected;
         const rate = Number(config.video_speed);
         const volume = Number(config.video_volume);
-        setOverride('playbackRate', enabled && speedSteps.includes(rate) ? rate : undefined);
+        const explicitRate = speedSteps.includes(rate) ? rate : undefined;
+        // Frozen at rate 0 while supposedly playing (never while a hold owns the player):
+        // restore the chosen rate, or 1, instead of leaving a silent still frame.
+        const frozen = target.playbackRate === 0 && !target.paused && !target.ended;
+        setOverride('playbackRate', enabled ? explicitRate : frozen ? (explicitRate ?? 1) : undefined);
         setOverride('volume', enabled && Number.isFinite(volume) ? volume / 100 : undefined);
-        setOverride('muted', enabled && ['mute', 'unmute'].includes(config.video_sound) ? config.video_sound === 'mute' : undefined);
+        // Sound on/off is a plain playback preference, not a player-bar feature: it applies
+        // whenever the viewer chose it, even with the on-player controls turned off. But
+        // unmuting a not-yet-playing video makes its autoplay play() reject (NotAllowed),
+        // stranding it paused — so while paused, keep it muted and unmute on 'playing'.
+        // Prefer Instagram's own mute control: flipping the muted property alone loses to
+        // its next re-render, which restores muted from its own store.
+        if (config.video_sound === 'mute' || config.video_sound === 'unmute') {
+            const wantMuted = config.video_sound === 'mute';
+            if (!wantMuted && target.paused && !target.ended) {
+                pendingUnmute = target;
+                setOverride('muted', true);
+            } else if (!wantMuted && navigator.userActivation && !navigator.userActivation.isActive) {
+                // No live activation (synthetic navigation arrival): flipping muted now
+                // makes Instagram pause and revert it. Stay muted-playing and retry the
+                // flip on the next trusted press (see onTouchStart).
+                pendingUnmute = target;
+                setOverride('muted', true);
+            } else {
+                pendingUnmute = undefined;
+                const scope = reelContext(target);
+                const control = scope ? [...scope.querySelectorAll('button,[role="button"]')].find(node => {
+                    if (node.closest('[data-ig-browser-player]')) return false;
+                    const label = (node.getAttribute('aria-label') || node.getAttribute('title') ||
+                        node.querySelector('svg[aria-label]')?.getAttribute('aria-label') || '').trim();
+                    return wantMuted ? /^mute\b/i.test(label) : /^unmute\b/i.test(label);
+                }) : null;
+                if (control) control.click();
+                setOverride('muted', wantMuted);
+            }
+        } else {
+            pendingUnmute = undefined;
+            setOverride('muted', undefined);
+        }
         setOverride('loop', enabled && ['loop', 'once'].includes(config.video_repeat) ? config.video_repeat === 'loop' : undefined);
     }
 
@@ -827,7 +1138,7 @@
 
     function recordReel() {
         if (!config.reel_counter || !target || target.paused || blocked || !visible(target)) return;
-        const card = reelLayout()?.cardFor(target);
+        const card = reelContext(target);
         if (card?.hasAttribute('data-ig-browser-sponsored-reel')) return;
         const id = reelId(card) || /\/reel\/([a-z0-9_-]{5,32})\/?$/i.exec(location.pathname)?.[1];
         if (!id || id === lastReel) return;
@@ -869,6 +1180,9 @@
                 // The slot stays in place when Instagram remounts its card or video.
                 const card = layout.currentCard();
                 if (card?.hasAttribute('data-ig-browser-sponsored-reel')) return;
+                // Landed on an image post: there is nothing to start, and polling for a
+                // video that will never mount just burns timers until the deadline.
+                if (card && !card.querySelector('video') && card.querySelector('img')) return;
                 const video = card?.querySelector('video');
                 if (video?.currentSrc && video.readyState >= HTMLMediaElement.HAVE_METADATA && layout.cardFor(video) === card) {
                     if (observed?.video !== video || observed.source !== video.currentSrc) {
@@ -943,11 +1257,45 @@
             lastTime + elapsed * rate + .45 >= duration && video.currentTime <= Math.min(duration * .35, .85);
     }
 
+    // A Reel that never started (paused at 0 on arrival) with Auto-play on and no
+    // deliberate user pause gets its autoplay from us — Instagram's own play call does
+    // not always survive the navigation/mount sequence with sound enabled.
+    let resumeState;
+    let settleTimer;
+    function maybeResumeOnBind(force = false) {
+        if (!target || config.reel_autoplay === false || !target.paused || target.ended ||
+            blocked || document.hidden || deliberatePaused === target || hold?.active) return;
+        if (target.currentTime > 2 || target.readyState < 1) return;
+        // Bounded per mount: Instagram can pause once right after our resume (its mount
+        // sequence), which deserves exactly one more try — but never an open-ended loop.
+        // A bind after settling (force) is past that sequence, so it may retry once more.
+        const now = performance.now();
+        if (resumeState?.video !== target) resumeState = {video: target, attempts: 0, firstAt: now};
+        if (resumeState.attempts >= 5 && now - resumeState.firstAt < 10000) return;
+        if (!force && resumeState.attempts >= 2 && now - resumeState.firstAt < 5000) return;
+        if (!visible(target)) return;
+        resumeState.attempts++;
+        // Play muted first so the browser cannot reject it, then unmute on 'playing'.
+        if (config.video_sound === 'unmute' && !target.muted) {
+            pendingUnmute = target;
+            setOverride('muted', true);
+        }
+        void target.play().catch(() => {});
+        // Bounded settle rechecks: Instagram pauses plays during its mount window
+        // (roughly the first 1-2s), so retry after it has had time to finish — each
+        // recheck is a single timer, capped by the attempts budget above.
+        if (resumeState.attempts < 5) {
+            clearTimeout(settleTimer);
+            settleTimer = setTimeout(() => maybeResumeOnBind(true), [900, 2200, 3500, 5500][resumeState.attempts - 1] ?? 5500);
+        }
+    }
+
     function bind(video) {
         if (target === video && source === video.currentSrc) {
             const wasMounted = bar?.isConnected;
             showBar();
             if (wasMounted !== bar?.isConnected) applyDefaults();
+            maybeResumeOnBind(true);
             recordReel();
             return;
         }
@@ -958,6 +1306,17 @@
         lastTime = lastSampleAt = undefined;
         mediaEvents = new AbortController();
         const options = {signal: mediaEvents.signal};
+        // Registered before update(): a deliberate pause must be marked before update's
+        // resume check runs for the same pause event.
+        video.addEventListener('pause', () => {
+            if (trustedVideo === video && performance.now() - gestureAt < 1000) deliberatePaused = video;
+        }, options);
+        // Data-ready is when Instagram's own mount gate evaluates (and often pauses and
+        // resets rate/muted to its defaults): re-apply preferences after it, then resume.
+        video.addEventListener('canplay', () => {
+            applyDefaults();
+            maybeResumeOnBind(true);
+        }, options);
         for (const name of ['play', 'pause', 'canplay', 'ratechange', 'volumechange', 'durationchange', 'seeked']) {
             video.addEventListener(name, update, options);
         }
@@ -997,6 +1356,7 @@
         seen.observe(video);
         showBar();
         applyDefaults();
+        maybeResumeOnBind(true);
         recordReel();
     }
 
@@ -1015,7 +1375,35 @@
             !video.controls && trustedVideo !== video && performance.now() - gestureAt > 1000) {
             video.pause();
         }
+        // Auto-play Reels off: a Reel Instagram starts on its own (paging into it) stays
+        // paused until a trusted tap on it (trustedVideo/gestureAt, set by the press and
+        // player handlers) asks for playback. Remember exactly which Reel we paused so
+        // turning Auto-play back on can resume it (see resumeAutoPaused).
+        if (event.type === 'play' && config.reel_autoplay === false && onPager() &&
+            trustedVideo !== video && performance.now() - gestureAt > 1000) {
+            autoPaused = video;
+            video.pause();
+        }
+        if (event.type === 'playing') {
+            clearTimeout(settleTimer);
+            if (pendingUnmute === video) {
+                pendingUnmute = undefined;
+                if (target === video) applyDefaults();
+                else video.muted = false;
+            }
+            if (trustedVideo === video) {
+                if (autoPaused === video) autoPaused = undefined;
+                if (deliberatePaused === video) deliberatePaused = undefined;
+            }
+        }
         if (sameVideo && bar?.isConnected && event.type === 'play') return;
+        // Mid-fling, preload neighbors fire play/loadedmetadata for cards that are not the
+        // settled one yet. Binding them now forces layout walks and bar churn during the
+        // scroll itself (visible as jitter); the scrollend scan binds the landed Reel.
+        if (onPager() && reelLayout()?.scrollport && !reelLayout().settled()) {
+            scheduleScan();
+            return;
+        }
         bind(video);
     }
 
@@ -1026,6 +1414,10 @@
             if (video && visible(video, allowCovered)) return video;
             return allowCovered && visible(target, true) ? target : null;
         }
+        // A Reel opened over the current page (a shared Reel in a conversation, a viewer
+        // dialog anywhere) outranks any merely playing video behind it.
+        const reel = activeReelVideo();
+        if (reel) return reel;
         if (target && !target.paused && visible(target, allowCovered)) return target;
         const region = document.querySelector('main,[role="main"]') || document.body;
         const videos = Array.from(region?.querySelectorAll('video') || []).slice(0, 16);
@@ -1083,49 +1475,23 @@
             coversVideo && (!label || button.matches(sitePlayer)) ? video : null;
     }
 
-    function showSpeedBadge(video) {
-        installPlayerStyle();
-        if (!speedBadge) {
-            speedBadge = document.createElement('div');
-            speedBadge.setAttribute('data-ig-browser-speed-hold', '');
-            speedBadge.setAttribute('role', 'status');
-            speedBadge.textContent = '2× speed';
-        }
-        const bounds = video.getBoundingClientRect();
-        speedBadge.style.left = Math.round((Math.max(0, bounds.left) + Math.min(innerWidth, bounds.right)) / 2) + 'px';
-        speedBadge.style.top = Math.round(Math.max(12, bounds.top + 16)) + 'px';
-        if (page.reelView?.active) return;
-        document.body?.append(speedBadge);
-    }
-
-    function centered(video, x) {
-        const bounds = video.getBoundingClientRect();
-        const left = Math.max(0, bounds.left);
-        const right = Math.min(innerWidth, bounds.right);
-        return right > left && Math.abs((x - left) / (right - left) - .5) <= .22;
-    }
-
-    function holdKind(video, x) {
-        if (!video || page.reelView?.active) return null;
-        // The center of a Reel pauses playback while held; the sides are the 2x target.
-        if (onReel() && centered(video, x)) return 'pause';
-        return config.fast_hold ? 'speed' : null;
-    }
-
-    function armHold(video, point, kind, isTouch) {
+    // One hold for the whole Reel surface: a stationary press anywhere on the active Reel
+    // pauses it where it stands and strips the interface away; releasing resumes. There is
+    // no second gesture, no rate change, and no badge.
+    function armHold(video, point, isTouch) {
         restoreHold();
+        clearResumeGuard();
         if (video !== target) bind(video);
         const events = new AbortController();
-        const threshold = kind === 'pause' ? 150 : 180;
         const startedAt = performance.now();
-        const candidate = {video, kind, events, source: video.currentSrc, href: location.href,
+        const candidate = {video, events, source: video.currentSrc, href: location.href,
             x: point.clientX, y: point.clientY, id: isTouch ? point.identifier : point.pointerId,
-            rate: video.playbackRate, time: video.currentTime,
-            // Capture the state before Instagram reacts to the press.
+            rate: video.playbackRate,
+            // Captured before Instagram reacts to the press, so a pause it queues for the
+            // press itself is never mistaken for the viewer pausing the Reel.
             resume: !video.paused && !video.ended, active: false};
         hold = candidate;
         const options = {capture: true, passive: true, signal: events.signal};
-        const ending = {...options, passive: false};
         const isCurrent = () => hold === candidate && !blocked && !document.hidden &&
             candidate.href === location.href && candidate.source === video.currentSrc && video.isConnected;
         const surfaceVisible = () => visible(video) || page.reelView?.video === video;
@@ -1138,7 +1504,7 @@
         function watch() {
             candidate.frame = undefined;
             if (hold !== candidate) return;
-            if (performance.now() - startedAt < threshold) {
+            if (performance.now() - startedAt < 180) {
                 candidate.frame = requestAnimationFrame(watch);
                 return;
             }
@@ -1148,88 +1514,69 @@
             if (hold !== candidate) return;
             cancelAnimationFrame(candidate.frame);
             candidate.frame = undefined;
-            if (!isCurrent() || !surfaceVisible()) return restoreHold();
-            candidate.time = video.currentTime;
-            if (kind === 'pause') {
-                candidate.active = true;
-                // Keep the held frame still even if Instagram restarts its player during the press.
-                video.addEventListener('play', () => {
-                    if (hold === candidate) video.pause();
-                }, {signal: events.signal});
-                if (video.playbackRate === 0) video.playbackRate = candidate.rate;
-                if (!video.paused) video.pause();
-                return;
-            }
-            if (video.ended) return restoreHold();
-            // Keep the rate captured at the press; a zero means Instagram already froze it.
-            if (video.playbackRate > 0) candidate.rate = video.playbackRate;
+            if (!isCurrent() || !surfaceVisible() || video.ended) return restoreHold();
             candidate.active = true;
-            // The rate is written once here. Instagram can freeze a held Reel by writing a zero
-            // rate with deferred work, so the hold answers that discrete change on the event
-            // rather than rewriting the rate every frame, which glitched audio and stuttered.
-            video.addEventListener('ratechange', () => {
-                if (isCurrent() && video.playbackRate === 0) video.playbackRate = 2;
+            enterImmersive(video);
+            // Instagram freezes a pressed Reel its own way (a pause, or a zero rate) and
+            // unfreezes it on release. Pausing over the top of that — and then blocking its
+            // release handlers — is what cracked the audio and stranded playback. Only step
+            // in when it left the Reel playing normally, and answer a restart during the
+            // hold per play event rather than on any timer.
+            if (!video.paused && video.playbackRate > 0) video.pause();
+            video.addEventListener('play', () => {
+                if (hold === candidate && !video.paused && video.playbackRate > 0) video.pause();
             }, {signal: events.signal});
-            if (video.playbackRate !== 2) video.playbackRate = 2;
-            video.addEventListener('pause', event => {
-                if (!isCurrent() || video.ended || !event.isTrusted || !surfaceVisible()) return;
-                // Instagram queues a pause for the press; the held reel keeps playing.
-                if (video.paused) void video.play().catch(() => {});
-            }, {signal: events.signal});
-            if (video.paused) void video.play().catch(() => {});
-            showSpeedBadge(video);
         }
         function finish(event) {
             const point = isTouch ? Array.from(event.changedTouches).find(touch => touch.identifier === candidate.id) : event;
             if (!point || !isTouch && point.pointerId !== candidate.id) return;
             if (candidate.active) {
-                // The press was consumed by the hold; keep it from reaching Instagram's tap handlers.
+                // The click that follows the release must not toggle Instagram's playback,
+                // but its touch/pointer release handlers must run: they are what unfreezes
+                // the Reel coherently. Suppress only the click, never the release itself.
                 suppressedTap = {href: candidate.href, x: point.clientX, y: point.clientY, until: performance.now() + 650};
-                if (event.cancelable) event.preventDefault();
-                event.stopImmediatePropagation();
             }
             restoreHold();
         }
         window.addEventListener(isTouch ? 'touchmove' : 'pointermove', move, options);
-        window.addEventListener(isTouch ? 'touchend' : 'pointerup', finish, ending);
+        window.addEventListener(isTouch ? 'touchend' : 'pointerup', finish, options);
         window.addEventListener(isTouch ? 'touchcancel' : 'pointercancel', () => restoreHold(), options);
-        if (isTouch) window.addEventListener('pointerup', event => {
-            if (event.pointerType === 'touch' && candidate.active && heldAt(event.clientX, event.clientY)) {
-                if (event.cancelable) event.preventDefault();
-                event.stopImmediatePropagation();
-            }
-        }, ending);
         candidate.frame = requestAnimationFrame(watch);
     }
+    // Pointer and touch are separate gesture families: touches are owned by the touch path
+    // below, so a press is armed exactly once and can never run two holds in parallel.
     function onDown(event) {
         if (!event.isTrusted || blocked) return;
+        clearResumeGuard();
         cancelNextPlayback();
         gestureAt = performance.now();
         suppressedTap = undefined;
         if (!event.isPrimary) { restoreHold(); lastTap = undefined; return; }
+        if (event.pointerType === 'touch' || event.button !== 0) return;
         const element = event.target;
         if (!(element instanceof Element)) return;
-        if (event.pointerType === 'touch' && (config.fast_hold || onReel())) return;
-        if (!config.fast_hold && !config.no_autoplay && !onReel()) return;
         const video = videoSurface(element, event.clientX, event.clientY);
         if (!video) return;
         trustedVideo = video;
-        const kind = holdKind(video, event.clientX);
-        if (kind && event.button === 0) armHold(video, event, kind, false);
+        if (autoPaused === video) autoPaused = undefined;
+        if (isActiveReel(video)) armHold(video, event, false);
     }
 
     function onTouchStart(event) {
         if (!event.isTrusted || blocked) return;
+        clearResumeGuard();
         restoreHold();
-        if ((!config.fast_hold && !onReel()) || event.touches.length !== 1 || !(event.target instanceof Element) ||
+        if (event.touches.length !== 1 || !(event.target instanceof Element) ||
             Math.abs((visualViewport?.scale || 1) - 1) > .02) return;
         const touch = event.touches[0];
         if (touch.clientX < 18 || touch.clientX > innerWidth - 18) return;
         const video = videoSurface(event.target, touch.clientX, touch.clientY);
         if (!video) return;
         trustedVideo = video;
-        const kind = holdKind(video, touch.clientX);
-        if (kind) armHold(video, touch, kind, true);
+        if (autoPaused === video) autoPaused = undefined;
+        // A trusted press is live activation: a deferred unmute can finally apply.
+        if (pendingUnmute === video && !video.paused) applyDefaults();
+        if (isActiveReel(video)) armHold(video, touch, true);
     }
 
     function blockDoubleTap(event) {
@@ -1360,12 +1707,12 @@
     }
 
     function sync(value) {
+        const enablingAutoplay = config.reel_autoplay === false && value.reel_autoplay === true;
         if (config.auto_advance !== value.auto_advance) {
             cancelAdvance();
             cancelNextPlayback();
             lastTime = lastSampleAt = undefined;
         }
-        if (!value.fast_hold && hold?.kind === 'speed') restoreHold();
         config = value;
         blocked = value.suspended === true;
         if (blocked) {
@@ -1379,17 +1726,26 @@
             trustedVideo = lastReel = lastTap = undefined;
             seekAt = -Infinity;
         }
-        const watchingPlayback = onReel() || config.video_controls || config.fast_hold || config.no_double_like ||
+        const watchingPlayback = onReel() || config.video_controls || config.no_double_like ||
             config.no_autoplay && location.pathname === '/' || config.auto_advance && onPager() ||
             config.reel_counter && window.__igBrowserTabNavigation?.isReels();
-        if (routeOK() && watchingPlayback) {
+        // Reel-capable routes attach at load even before a Reel is open: opening one (a
+        // shared Reel over a conversation) navigates nowhere, so no later configure() would
+        // ever attach the listeners that bind its player. The listeners then stay attached
+        // and resolve the active Reel from the mounted video whenever it appears.
+        const reelCapable = /^\/(?:reels(?:\/|$)|(?:[\w.]+\/)?reel\/[\w-]+)/i.test(location.pathname) ||
+            /^\/direct\/t\//.test(location.pathname);
+        if (routeOK() && (watchingPlayback || reelCapable)) {
             if (!listeners) attach();
             showBar();
             applyDefaults();
             scheduleScan();
+            if (enablingAutoplay) resumeAutoPaused();
         } else {
             listeners?.abort();
             listeners = undefined;
+            cleanView = false;
+            restoreNavButton();
             resetTarget();
         }
         syncStory();
@@ -1444,9 +1800,10 @@
         columnObserver = undefined;
         cancelAnimationFrame(frame);
         cancelNextPlayback();
+        autoPaused = undefined;
+        restoreNavButton();
         resetTarget();
         stopStory();
-        speedBadge?.remove();
         playerStyle?.remove();
     });
 })();

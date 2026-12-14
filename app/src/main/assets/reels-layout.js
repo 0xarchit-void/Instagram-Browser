@@ -5,6 +5,7 @@
     if (!navigation || !page || window.__igBrowserReelLayout) return;
 
     const marker = 'data-ig-browser-reel-scrollport';
+    const oversizedMarker = 'data-ig-browser-reel-oversized';
     const overlay = 'data-ig-browser-reel-overlay';
     const swiping = 'data-ig-browser-reel-swiping';
     const controls = 'a,button,input,textarea,[role="button"],[role="dialog"],[role="slider"],[contenteditable],[data-ig-browser-player]';
@@ -64,6 +65,12 @@
             scrollport?.removeEventListener('scroll', onScroll);
             scrollport = parent;
             scrollport.setAttribute(marker, '');
+            // Only the oversized layout (frame == window height inside a shorter scrollport)
+            // gets the forced frame heights from PageAdjustments; when frames already fit,
+            // forcing them fights Instagram's card offsets — image posts overflow their slot
+            // into the next Reel and the pager tears/sticks. Leave those heights alone.
+            if (usesWindowHeight) scrollport.setAttribute(oversizedMarker, '');
+            else scrollport.removeAttribute(oversizedMarker);
             scrollport.addEventListener('scroll', onScroll, {passive: true, signal: page.signal});
             for (const player of scrollport.getElementsByTagName('video')) tagOverlay(player);
             return;
@@ -128,6 +135,7 @@
         overlays.clear();
         scrollport?.removeEventListener('scroll', onScroll);
         scrollport?.removeAttribute(marker);
+        scrollport?.removeAttribute(oversizedMarker);
         scrollport = undefined;
         direction = 1;
         lastMove = lastScroll = -Infinity;
@@ -158,11 +166,14 @@
     function nextCard(card) {
         if (!scrollport?.isConnected || card?.parentElement !== scrollport) return null;
         const from = card.getBoundingClientRect();
-        // Adjacent slots can contain a photo carousel or a video Instagram hasn't mounted yet.
+        // Adjacent slots can contain a photo post (shorter frame, still a full slot) or a
+        // video Instagram hasn't mounted yet. Height tolerance must not reject image slots:
+        // positionOf uses the slot's actual top, so landing stays exact either way.
         for (let next = card.nextElementSibling, i = 0; next && i < 4; next = next.nextElementSibling, i++) {
             const bounds = next.getBoundingClientRect();
-            if (Math.abs(bounds.top - from.bottom) <= 4 && bounds.height >= from.height * .85 &&
-                Math.abs(bounds.left - from.left) <= 4 && bounds.width >= from.width * .85) return next;
+            if (Math.abs(bounds.top - from.bottom) <= Math.max(8, from.height * .25) &&
+                bounds.height >= from.height * .5 &&
+                Math.abs(bounds.left - from.left) <= 8 && bounds.width >= from.width * .6) return next;
         }
         return null;
     }
@@ -202,6 +213,26 @@
     for (const event of ['loadedmetadata', 'play']) {
         document.addEventListener(event, e => fitReels(e.target), {capture: true, signal: page.signal});
     }
+    // If scrolling comes to rest between cards — Instagram's own snap can be starved by a
+    // busy main thread mid-fling, leaving a torn split view — settle onto the nearest card.
+    // Already-aligned rests (the normal case) are a no-op, and this never runs mid-touch.
+    document.addEventListener('scrollend', event => {
+        if (!event.isTrusted || !scrollport?.isConnected || event.target !== scrollport ||
+            touch || document.hidden || !navigation.isReelPager()) return;
+        const top = scrollport.scrollTop;
+        let best = null;
+        let bestDelta = Infinity;
+        for (const card of scrollport.children) {
+            const at = positionOf(card);
+            if (!Number.isFinite(at)) continue;
+            const delta = Math.abs(at - top);
+            if (delta < bestDelta) {
+                best = at;
+                bestDelta = delta;
+            }
+        }
+        if (best !== null && bestDelta > 2) scrollport.scrollTo({top: best, behavior: 'instant'});
+    }, {capture: true, signal: page.signal});
     page.onChange(() => {
         if (!navigation.isReels()) leaveReels();
         else if (!scrollport?.isConnected) update();
