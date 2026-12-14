@@ -5,3 +5,4 @@
 /docs/
 local.properties
 *.iml
+.codegraph
