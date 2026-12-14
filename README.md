@@ -34,6 +34,10 @@ A focused Android browser for Instagram: the official website in a single WebVie
    | ⋯ menu on a post/Reel | Download options |
    | Eye button (player bar) | Clean view: eye swaps into the nav Reels slot; tap it again to exit |
 
+### Settings: long-press Home
+
+There is no floating settings button. To open Settings, press and hold (about half a second) the **Home icon in Instagram's bottom navigation bar**. A normal tap still goes Home as usual, and holding does not trigger Home navigation. This works from any main tab where the bottom bar is visible.
+
 ## Build from source
 
 Requirements: JDK 17, Android SDK 36 (platforms + build-tools), and Node.js (JavaScript assets are minified with Terser at build time).
