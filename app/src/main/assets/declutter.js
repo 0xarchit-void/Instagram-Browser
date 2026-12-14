@@ -28,6 +28,7 @@
     let state = {};
     let frame;
     let retry;
+    let scrollRetry;
     let settingSignature;
     let route = '';
     let scanAll = false;
@@ -168,6 +169,15 @@
     }
 
     function schedule() {
+        // While the Reels pager is moving, Instagram recycles cards under us and every
+        // mutation batch would otherwise flush a full nav scan per frame — visible as
+        // scroll jank. Defer to just after the pager settles; nothing here is urgent.
+        const layout = window.__igBrowserReelLayout;
+        if (layout?.scrollport && !layout.settled()) {
+            clearTimeout(scrollRetry);
+            scrollRetry = setTimeout(schedule, 260);
+            return;
+        }
         if (frame === undefined) frame = requestAnimationFrame(flush);
     }
 
@@ -240,6 +250,7 @@
         changes.disconnect();
         cancelAnimationFrame(frame);
         clearTimeout(retry);
+        clearTimeout(scrollRetry);
         for (const card of collapsed.keys()) show(card);
         for (const node of hidden) node.removeAttribute(hiddenMark);
     });
