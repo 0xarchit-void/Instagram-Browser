@@ -38,7 +38,10 @@
         document.getElementById(node.getAttribute('aria-labelledby'))?.textContent || '').trim();
     const selectionActive = () => window.getSelection()?.type === 'Range';
     const isThread = () => !!page.settings.message_gestures && threadPath.test(location.pathname);
-    const isReel = () => !!page.settings.reel_hold_menu && reelPath.test(location.pathname);
+    // A shared Reel opened over a conversation has no Reel URL; tab navigation recognizes it
+    // from the mounted viewer player, so the hold-for-menu works there exactly as in the tab.
+    const isReel = () => !!page.settings.reel_hold_menu &&
+        (reelPath.test(location.pathname) || window.__igBrowserTabNavigation?.isReels() === true);
     const isStory = () => !!page.settings.reel_hold_menu && storyPath.test(location.pathname);
     const available = () => !suspended && !document.hidden && page.active && route === location.href;
     const pointIn = (node, x, y) => {
@@ -401,7 +404,10 @@
         if (!reel || !isReel() || !reel.card.contains(reel.video) ||
             reel.video.currentSrc !== reel.source || !pointIn(reel.video, current.x, current.y)) return;
         const top = document.elementFromPoint(current.x, current.y);
-        if (!reel.card.contains(top) || top.closest(dialog)) return;
+        // A covering menu rejects the hold, but the viewer a Reel opens in may itself be the
+        // dialog (a shared Reel over a conversation), and that shell is the card's own home.
+        const shell = top.closest(dialog);
+        if (!reel.card.contains(top) || shell && !shell.contains(reel.card)) return;
         if (reel.onShare) {
             // A hold on share opens Instagram's own share sheet, contacts and all.
             if (!reel.share || !visible(reel.share) || officialControl(reel.card, shareLabel) !== reel.share) return;
