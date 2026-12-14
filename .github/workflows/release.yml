@@ -94,7 +94,7 @@ jobs:
           BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
           ALIGNED=app/build/outputs/apk/release/app-release-aligned.apk
-          SIGNED=app/build/outputs/apk/release/app-release-test-signed.apk
+          SIGNED=app/build/outputs/apk/release/app-release.apk
           "$BUILD_TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
           "$BUILD_TOOLS/apksigner" sign \
             --ks __local__/release.jks \
@@ -103,7 +103,7 @@ jobs:
             --key-pass env:RELEASE_KEY_PASSWORD \
             --out "$SIGNED" "$ALIGNED"
           "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED"
-          (cd app/build/outputs/apk/release && sha256sum app-release-test-signed.apk > app-release-test-signed.apk.sha256)
+          (cd app/build/outputs/apk/release && sha256sum app-release.apk > app-release.apk.sha256)
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -113,5 +113,5 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            app/build/outputs/apk/release/app-release-test-signed.apk
-            app/build/outputs/apk/release/app-release-test-signed.apk.sha256
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256

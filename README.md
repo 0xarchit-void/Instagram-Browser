@@ -50,7 +50,7 @@ keystore (kept outside the repo, e.g. `__local__/release.jks`):
 zipalign -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk aligned.apk
 apksigner sign --ks __local__/release.jks --ks-key-alias release \
   --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
-  --out app/build/outputs/apk/release/app-release-test-signed.apk aligned.apk
+  --out app/build/outputs/apk/release/app-release.apk aligned.apk
 ```
 
 Releases are cut from version tags (`v1.2.3`) by GitHub Actions, which signs with the keystore stored in repository secrets — see [`.github/workflows/release.yml`](.github/workflows/release.yml).
