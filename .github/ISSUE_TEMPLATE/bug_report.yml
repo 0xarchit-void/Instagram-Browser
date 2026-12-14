@@ -1,0 +1,46 @@
+name: Bug report
+description: Something is broken or behaving wrongly
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please fill this in so the bug can be reproduced.
+        For security vulnerabilities, do **not** use this form — see SECURITY.md.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+      placeholder: "Reels freeze after scrolling 2-3 posts and the sound never comes back…"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact steps, including which tab/post type and gesture.
+      placeholder: |
+        1. Open Reels from Home
+        2. Swipe up twice
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: "e.g. 1.0.0 (shown in Settings → About, or the release tag)"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and Android version
+      placeholder: "e.g. Pixel 8, Android 15"
+  - type: textarea
+    id: media
+    attributes:
+      label: Screenshots or screen recording
+      description: Attach if you have them — they help a lot for gesture/playback bugs.

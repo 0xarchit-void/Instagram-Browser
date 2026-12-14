@@ -38,8 +38,9 @@ android {
         applicationId = "app.instagrambrowser"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        // CI sets these from the release tag; local builds default to 1 / "1.0".
+        versionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toIntOrNull() ?: 1
+        versionName = providers.environmentVariable("APP_VERSION_NAME").orElse("1.0.0").get()
     }
 
     buildTypes {

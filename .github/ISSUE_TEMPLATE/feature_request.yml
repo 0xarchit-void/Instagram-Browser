@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest an improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or opportunity
+      description: What are you trying to do that is hard or impossible today?
+      placeholder: "I keep losing my place in Reels because…"
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior you want, including gestures/settings if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you have tried, if any.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Reels / playback
+        - Downloads
+        - Gestures / navigation
+        - Settings / UI
+        - Performance
+        - Other
