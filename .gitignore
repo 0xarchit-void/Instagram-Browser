@@ -6,3 +6,4 @@
 local.properties
 *.iml
 .codegraph
+__local__
