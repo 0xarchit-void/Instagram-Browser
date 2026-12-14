@@ -31,6 +31,7 @@
     let lastPress = 0;
     let menuFrame;
     let menuRetry;
+    let menuObserver;
     let lastLookup;
     let activeLookup;
     let generation;
@@ -61,7 +62,25 @@
             }
             return null;
         }
-        if (directRoute()) return null;
+        if (directRoute()) {
+            // The options menu opens over the shared Reel's viewer dialog; scope to that
+            // dialog (the menu's own shell contains the control and is never the scope).
+            let best = null;
+            let bestArea = innerWidth * innerHeight * .4;
+            for (const shell of document.querySelectorAll('[role="dialog"],[aria-modal="true"]')) {
+                // The viewer dialog itself contains the More control; the options menu that
+                // opens over it holds no large video, so the largest-video test excludes it.
+                if (!shell.getClientRects().length) continue;
+                for (const video of shell.querySelectorAll('video,img')) {
+                    const area = visibleArea(video, shell, geometry);
+                    if (area > bestArea) {
+                        best = shell;
+                        bestArea = area;
+                    }
+                }
+            }
+            return best;
+        }
         const onPermalink = Boolean(permalinkKey(location.href));
         let imageScope = null;
         for (let parent = control.parentElement, depth = 0; parent && depth < 19; parent = parent.parentElement, depth++) {
@@ -69,9 +88,15 @@
             const videos = parent.querySelectorAll('video');
             if (videos.length > 1 || parent.querySelector(posts)) break;
             if (videos.length === 1 && visibleArea(videos[0], parent, geometry)) return parent;
-            if (onPermalink && !videoPage && !imageScope) {
+            // Image posts in the pager have no video at all: the first ancestor holding
+            // exactly one large visible image is their scope, on any route (previously
+            // only permalinks qualified, so pager image posts got no download rows).
+            if (videos.length === 0 && !imageScope) {
                 const images = Array.from(parent.querySelectorAll('img')).filter(node => visibleArea(node, parent, geometry));
-                if (images.length === 1) imageScope = parent;
+                if (images.length === 1) {
+                    if (videoPage || onPermalink) return parent;
+                    imageScope = parent;
+                }
             }
         }
         return imageScope;
@@ -337,6 +362,21 @@
     const storyRoute = () => /^\/stories\/(?:highlights\/\d+|[a-z0-9._]{1,30}(?:\/\d+)?)\/?$/i.test(location.pathname);
     const directRoute = () => /^\/direct\/t\/[a-z0-9_-]+(?:\/|$)/i.test(location.pathname);
     const selection = () => ({items: [], href: location.href, generation});
+
+    // A Reel shared in a chat opens in a viewer dialog over the thread. Inside that dialog the
+    // player is a Reel with a Reel's own menu, not a message attachment, so it follows the
+    // Reel paths; inline attachments in the thread itself keep the direct handling untouched.
+    function sharedReelDialog(element) {
+        if (!(element instanceof HTMLVideoElement || element instanceof HTMLImageElement)) return null;
+        const shell = element.closest('[role="dialog"],[aria-modal="true"]');
+        return shell && visibleArea(element, shell, new Map()) >= innerWidth * innerHeight * .4 ? shell : null;
+    }
+
+    function dialogReelKey(scope) {
+        const keys = new Set(Array.from(scope.querySelectorAll('a[href]')).slice(0, 32)
+            .map(link => permalinkKey(link.href)).filter(Boolean));
+        return keys.size === 1 ? [...keys][0] : '';
+    }
     const sourceOf = element => element.currentSrc || element.src || '';
     const slideSelector = 'li,[role="listitem"],[aria-roledescription="slide" i]';
     const dimensions = (url, width, height) => ({url, width: Number(width) || 0, height: Number(height) || 0});
@@ -506,7 +546,9 @@
         const item = directItem(element);
         const carousel = !story && article ? carouselFor(article, element) : null;
         if (!carousel && element.closest('[aria-current="false"],[aria-selected="false"]')) return result;
-        const postKey = story || directRoute() ? '' : boundPermalink(article || scope) || uniquePostKey(article || scope);
+        const reelDialog = !story && sharedReelDialog(element);
+        const postKey = story ? '' : reelDialog ? dialogReelKey(scope) :
+            directRoute() ? '' : boundPermalink(article || scope) || uniquePostKey(article || scope);
         const details = titleDetails(article || scope);
         const items = item ? [{...item, ...details, index: carousel ? carousel.current + 1 : undefined}] : [];
         const streamedVideo = element instanceof HTMLVideoElement && sourceOf(element).startsWith('blob:');
@@ -518,7 +560,7 @@
             addPublishedMedia(published);
             for (const source of published) if (!items.some(item => item.type === source.type)) items.push({...source, ...details});
         }
-        const allowEmbedded = streamedVideo && !story && !directRoute() && !element.mediaKeys;
+        const allowEmbedded = streamedVideo && !story && !element.mediaKeys && (!directRoute() || !!reelDialog);
         return {...result, items, streamedVideo, postKey, carousel, element, scope, story, allowEmbedded, details};
     }
 
@@ -648,7 +690,22 @@
     }
 
     function inspectVisible() {
-        if (directRoute()) return selection();
+        if (directRoute()) {
+            // A shared Reel's viewer dialog over the thread is inspectable exactly like a
+            // Reel anywhere else; a bare thread without one stays attachment-only.
+            let best = null;
+            let bestArea = innerWidth * innerHeight * .4;
+            for (const video of document.querySelectorAll('video,img')) {
+                const shell = sharedReelDialog(video);
+                if (!shell) continue;
+                const area = visibleArea(video, shell, new Map());
+                if (area > bestArea) {
+                    best = {shell, video};
+                    bestArea = area;
+                }
+            }
+            return best ? stage(completeMedia(downloadChoices(best.shell, new Map(), best.video))) : selection();
+        }
         const profile = profileChoices();
         if (profile) return stage(profile);
         const geometry = new Map();
@@ -728,6 +785,8 @@
         const standaloneImage = profileChoices(undefined, element) || commentGif(element);
         if (standaloneImage) return standaloneImage;
         if (directRoute()) {
+            const shell = sharedReelDialog(element);
+            if (shell) return completeMedia(downloadChoices(shell, new Map(), element));
             const message = element.closest('[role="row"],[role="listitem"],[role="group"]');
             const input = element.closest('[aria-label]');
             const aria = [input?.getAttribute('aria-label'), message?.getAttribute('aria-label'), element.alt]
@@ -778,7 +837,10 @@
         if (saved.story && storyIdentity(saved.element, saved.scope) !== saved.story) return false;
         if (saved.list && (saved.element.closest(slideSelector) !== saved.list.children[saved.index] ||
             !visibleArea(saved.element, saved.list, new Map()))) return false;
-        if (saved.postKey && saved.postScope && uniquePostKey(saved.postScope) !== saved.postKey &&
+        // A shared Reel's dialog is bound by element and source (above), like a pager card;
+        // its article carries no permalink of its own to re-derive the key from.
+        const dialogBound = directRoute() && saved.scope?.closest?.('[role="dialog"],[aria-modal="true"]');
+        if (!dialogBound && saved.postKey && saved.postScope && uniquePostKey(saved.postScope) !== saved.postKey &&
             boundPermalink(saved.postScope) !== saved.postKey) return false;
         if (!visibleArea(saved.element, saved.scope, new Map(), saved.direct ? 24 : 44) &&
             !(saved.direct && saved.element instanceof HTMLAudioElement && !saved.element.paused)) return false;
@@ -976,6 +1038,8 @@
         activeLookup?.abort();
         cancelAnimationFrame(menuFrame);
         clearTimeout(menuRetry);
+        menuObserver?.disconnect();
+        menuObserver = undefined;
         const profile = profileChoices(control);
         const geometry = new Map();
         const scope = profile ? null : scopeFor(control, geometry);
@@ -993,14 +1057,41 @@
         const retryDelays = [80, 220, 450, 900, 1500];
         let next = 0;
         function checkMenu() {
-            if (attempt !== token || location.href !== route) return;
+            if (attempt !== token || location.href !== route) {
+                menuObserver?.disconnect();
+                return;
+            }
             if (shownMenus(before).reverse().some(dialog => addItem(dialog, payload, () =>
-                sourceOf(payload.element) === initialSource ? resolve() : null, reelMenu))) return;
+                sourceOf(payload.element) === initialSource ? resolve() : null, reelMenu))) {
+                menuObserver?.disconnect();
+                return;
+            }
             const elapsed = performance.now() - now;
             while (retryDelays[next] <= elapsed) next++;
             if (next < retryDelays.length) menuRetry = setTimeout(checkMenu, retryDelays[next++] - elapsed);
+            else menuObserver?.disconnect();
         }
         menuFrame = requestAnimationFrame(checkMenu);
+        // The retry ladder alone missed menus that mount late (recycled cards scroll
+        // later in the session): watch for the mount itself and check on the next frame.
+        // The ladder remains as a bounded fallback and tears the observer down with it.
+        if (document.body) {
+            let queued = false;
+            menuObserver = new MutationObserver(() => {
+                if (attempt !== token) {
+                    menuObserver?.disconnect();
+                    return;
+                }
+                if (!queued) {
+                    queued = true;
+                    requestAnimationFrame(() => {
+                        queued = false;
+                        checkMenu();
+                    });
+                }
+            });
+            menuObserver.observe(document.body, {childList: true, subtree: true});
+        }
     }
 
     function onMenuGesture(event) {
@@ -1028,6 +1119,8 @@
         pendingSelection = undefined;
         cancelAnimationFrame(menuFrame);
         clearTimeout(menuRetry);
+        menuObserver?.disconnect();
+        menuObserver = undefined;
     }
 
     window.addEventListener('pagehide', cancelPending, {signal: lifetime.signal});
