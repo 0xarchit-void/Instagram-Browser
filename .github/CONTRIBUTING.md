@@ -13,7 +13,7 @@ Thanks for helping improve Instagram Browser. Please read the [Code of Conduct](
 ./gradlew assembleRelease  # unsigned release build
 ```
 
-JavaScript in `app/src/main/assets/` is the source of truth — edit it there and
+JavaScript in `app/src/main/assets/` is the source of truth. Edit it there and
 let the build minify it. Generated copies land in `build/generated/assets/minified`;
 never edit those.
 
@@ -40,7 +40,7 @@ body explaining *why*, not just what. No attribution trailers.
 
 - Build both variants: `./gradlew assembleDebug assembleRelease`
 - Install on a device or emulator and exercise the affected surface end-to-end
-  (sign-in flows normally can't be automated — test with your own account).
+  (sign-in flows normally can't be automated. Test with your own account).
 - For gesture/player changes, check the interactions around them: scrolling,
   carousels, long-hold, player bar buttons, and tab navigation.
 - Include screenshots or screen recordings for UI changes.
@@ -48,5 +48,5 @@ body explaining *why*, not just what. No attribution trailers.
 ## Pull requests
 
 Fill in the PR template, keep changes focused, and call out anything that could
-affect sign-in, scrolling, playback or downloads — regressions there outrank new
+affect sign-in, scrolling, playback or downloads. Regressions there outrank new
 features.

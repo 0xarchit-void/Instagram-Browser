@@ -2,7 +2,7 @@ name: Release
 
 # Push a version tag (v1.2.3) or dispatch manually with a tag input.
 # The APK is aligned and signed with __local__/release.jks reconstructed from
-# the RELEASE_KEYSTORE_BASE64 repository secret — the keystore itself is never
+# the RELEASE_KEYSTORE_BASE64 repository secret. The keystore itself is never
 # committed to the repo (see .gitignore). Required secrets:
 #   RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD
 

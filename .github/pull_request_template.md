@@ -12,7 +12,7 @@
 ## Testing
 
 - [ ] `./gradlew assembleDebug assembleRelease` passes
-- [ ] Tested on a device or emulator (describe what you exercised — sign-in
+- [ ] Tested on a device or emulator (describe what you exercised: sign-in
       surfaces, scrolling, playback, downloads, gestures)
 - [ ] Screenshots / recording attached for UI-affecting changes
 

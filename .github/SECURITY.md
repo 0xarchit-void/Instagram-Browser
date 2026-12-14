@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Only the latest release receives security fixes. Older builds are unsupported —
-please upgrade before reporting.
+Only the latest release receives security fixes. Older builds are unsupported.
+Please upgrade before reporting.
 
 ## Reporting a vulnerability
 
