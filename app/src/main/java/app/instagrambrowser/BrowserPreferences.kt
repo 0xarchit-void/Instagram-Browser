@@ -42,17 +42,17 @@ internal enum class Option(val key: String, val label: String, val default: Bool
     HIDE_CREATE("hide_tab_create", "Hide the Create control", false),
     HIDE_META("hide_tab_meta", "Hide the Threads and Meta links", false),
     VIDEO_CONTROLS("video_controls", "Show on-player controls", false),
-    FAST_HOLD("fast_hold", "Hold for 2× playback", false),
     NO_AUTOPLAY("no_autoplay", "Pause videos I haven’t started", false),
     NO_DOUBLE_LIKE("no_double_like", "Prevent double-tap likes on videos", false),
     AUTO_ADVANCE("auto_advance", "Auto-scroll after each Reel", false),
+    REEL_AUTOPLAY("reel_autoplay", "Auto-play Reels", true),
     STORY_HOLD("story_hold", "Offer a Hold control in Stories", false),
     FOCUS_LIMIT("focus_limit", "Use a daily browsing limit", false),
     REEL_COUNTER("reel_counter", "Count Reels viewed today", false),
     PULL_REFRESH("pull_refresh", "Pull down to refresh eligible pages", false),
     CAROUSEL_DRAG("carousel_drag", "Drag image carousels with a mouse or stylus", false),
     MESSAGE_GESTURES("message_gestures", "Swipe to reply and hold for message options", true),
-    REEL_HOLD_MENU("reel_hold_menu", "Hold a Reel for its options", true),
+    REEL_HOLD_MENU("reel_hold_menu", "Hold for message, story and share options", true),
     PHOTO_AUDIO("photo_audio", "Offer exposed audio clips on photo posts", false),
     CALL_TIMER("call_timer", "Show the timer for an identified connected call", false);
 
@@ -70,23 +70,13 @@ internal enum class TextSetting(val key: String, val default: String, private va
     DATE_FORMAT("date_format", "site", setOf("site", "date", "12", "24")),
     GRID("profile_grid", "site", setOf("site", "large", "compact")),
     TEXT_ZOOM("text_zoom", "100", setOf("75", "90", "100", "110", "125", "150", "175", "200")),
-    APPEARANCE("appearance", "system", setOf("system", "light", "dark")),
-    CONTROL_POSITION("control_position", "start", setOf("start", "end", "low_start", "low_end", "top_start", "top_end"));
+    APPEARANCE("appearance", "system", setOf("system", "light", "dark"));
 
     val preferenceKey = stringPreferencesKey(key)
     fun validate(value: String) = when (this) {
         MUTES -> value.length <= 2_000
-        CONTROL_POSITION -> value in choices || floatingControlPosition(value) != null
         else -> value in choices
     }
-}
-
-internal fun floatingControlPosition(value: String): Pair<Int, Int>? {
-    val parts = value.split(',', limit = 3)
-    if (parts.size != 2 || parts.any { it.length !in 1..4 }) return null
-    val x = parts[0].toIntOrNull()?.takeIf { it in 0..1000 } ?: return null
-    val y = parts[1].toIntOrNull()?.takeIf { it in 0..1000 } ?: return null
-    return x to y
 }
 
 internal data class BrowserPreferences(
@@ -114,7 +104,7 @@ internal data class BrowserPreferences(
 
     fun pageSettings() = JSONObject().apply {
         Option.entries.forEach { put(it.key, modifies(it)) }
-        TextSetting.entries.filter { it != TextSetting.CONTROL_POSITION }.forEach { put(it.key, this@BrowserPreferences[it]) }
+        TextSetting.entries.forEach { put(it.key, this@BrowserPreferences[it]) }
         put("promotions", modifies(Option.DECLUTTER) && modifies(Option.PROMOTIONS))
     }.toString()
 
@@ -128,7 +118,12 @@ internal data class BrowserPreferences(
             val options = mutableMapOf<Option, Boolean>()
             val texts = mutableMapOf<TextSetting, String>()
             for (option in Option.entries) {
-                if (!rows.has(option.key)) continue
+                if (!rows.has(option.key)) {
+                    // Backups from older builds may lack newer keys; fill defaults instead
+                    // of rejecting the whole import.
+                    options[option] = option.default
+                    continue
+                }
                 options[option] = rows.get(option.key) as? Boolean ?: return null
             }
             for (setting in TextSetting.entries) {
@@ -139,7 +134,7 @@ internal data class BrowserPreferences(
             }
             val known = options.size + texts.size
             if (known == 0) return null
-            SettingsImport(options, texts, rows.length() - known)
+            SettingsImport(options, texts, (rows.length() - known).coerceAtLeast(0))
         }.getOrNull()
     }
 }

@@ -81,7 +81,6 @@ class MainActivity : ComponentActivity() {
     }
     private lateinit var fullscreenHost: FrameLayout
     private lateinit var panels: BrowserPanels
-    private lateinit var settingsButton: FloatingSettingsButton
     private lateinit var recovery: View
     private lateinit var focusLock: View
     private lateinit var focusHome: Button
@@ -145,19 +144,9 @@ class MainActivity : ComponentActivity() {
         focusLock.isFocusableInTouchMode = true
         recoveryMessage = findViewById(R.id.recovery_message)
         loadingIndicator = findViewById(R.id.browser_loading)
-        settingsButton = findViewById(R.id.browser_settings)
         browserFocusability = browserHost.descendantFocusability
         usage = DailyUsage(this, ::showFocusLock)
-        panels = BrowserPanels(findViewById(R.id.panel)) { open ->
-            updateControls()
-            if (!open && !settingsButton.isInTouchMode) settingsButton.requestFocus()
-        }
-        settingsButton.setOnClickListener { showSettings() }
-        settingsButton.onPositionChanged = { applyPreferences(preferences.with(TextSetting.CONTROL_POSITION, it)) }
-        settingsButton.setOnLongClickListener {
-            chooseSettingsButtonPosition()
-            true
-        }
+        panels = BrowserPanels(findViewById(R.id.panel)) { updateControls() }
         focusHome.setOnClickListener { leaveFocusPage() }
         focusExtend.setOnClickListener { usage.extend() }
         findViewById<View>(R.id.retry).setOnClickListener { browser.refresh() }
@@ -170,7 +159,7 @@ class MainActivity : ComponentActivity() {
         browser = BrowserSession(
             browserHost, chrome::clientFor, ::openExternalLink, ::showRecovery, ::updateLoading,
             ::updateControls, ::resetChrome, ::offerDownload, ::rememberPlayback, usage::recordReel,
-            ::rememberReelAutoScroll, ::showContextActions
+            ::rememberReelAutoScroll, ::showContextActions, ::showSettings
         )
         refreshLayout.canStart = browser::refreshTarget
         refreshLayout.setOnChildScrollUpCallback { _, _ -> browser.canScrollUp() }
@@ -264,7 +253,6 @@ class MainActivity : ComponentActivity() {
         val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
         val keyboard = insets.getInsets(WindowInsets.Type.ime())
         content.updatePadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
-        settingsButton.reposition()
         val cutout = insets.getInsets(WindowInsets.Type.displayCutout())
         fullscreenHost.updatePadding(cutout.left, cutout.top, cutout.right, cutout.bottom)
         val imeVisible = insets.isVisible(WindowInsets.Type.ime())
@@ -318,9 +306,6 @@ class MainActivity : ComponentActivity() {
                 } else if (!fullscreen) show(WindowInsets.Type.systemBars())
             }
         }
-        settingsButton.visibility = if (prefsReady && !keyboardVisible && !hasPanel && !fullscreen && !fullPage && !resetting && find == null) {
-            View.VISIBLE
-        } else View.INVISIBLE
         if (::browser.isInitialized) {
             browser.setCovered(hasPanel || fullscreen || find != null || !hasWindowFocus() || recovery.visibility != View.GONE)
             usage.configure(preferences, browser.pageContext, resumed && !hasPanel && hasWindowFocus(),
@@ -558,9 +543,6 @@ class MainActivity : ComponentActivity() {
         preferences = changed
         browser.preferencesChanged(changed)
         if (previous[TextSetting.APPEARANCE] != changed[TextSetting.APPEARANCE]) applyAppearance()
-        if (previous[TextSetting.CONTROL_POSITION] != changed[TextSetting.CONTROL_POSITION]) {
-            settingsButton.setPlacement(changed[TextSetting.CONTROL_POSITION])
-        }
         updateControls()
         scope.launch {
             try {
@@ -871,19 +853,6 @@ class MainActivity : ComponentActivity() {
         root.setBackgroundColor(background)
         focusLock.setBackgroundColor(background)
         findViewById<View>(R.id.panel).setBackgroundColor(background)
-        settingsButton.setPlacement(preferences[TextSetting.CONTROL_POSITION])
-    }
-
-    private fun chooseSettingsButtonPosition() {
-        val positions = SettingsPanel.floatingPositions
-        AlertDialog.Builder(this).setTitle(R.string.settings_choose_position)
-            .setSingleChoiceItems(positions.map { it.second }.toTypedArray(),
-                positions.indexOfFirst { it.first == preferences[TextSetting.CONTROL_POSITION] }) { dialog, which ->
-                applyPreferences(preferences.with(TextSetting.CONTROL_POSITION, positions[which].first))
-                dialog.dismiss()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
     }
 
     private fun openInBrowser(link: Uri) {

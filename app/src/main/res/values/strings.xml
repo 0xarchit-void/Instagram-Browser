@@ -32,14 +32,14 @@
     <string name="settings_filter_hint">Words, phrases, or @accounts, one per line</string>
     <string name="settings_sections">Website sections</string>
     <string name="settings_gestures">Touch gestures</string>
-    <string name="settings_gesture_hint">Hold the center of a Reel to pause it where it stands; release to continue. With 2× playback on, hold either side to speed up and release to restore the previous speed.</string>
+    <string name="settings_gesture_hint">Touch and hold anywhere on a Reel to pause it where it stands with a clean, interface-free view; release to resume right where it paused.</string>
     <string name="settings_tabs">Instagram tabs</string>
     <string name="settings_tabs_hint">Turn on Declutter website in Feed and content to hide individual tabs.</string>
     <string name="settings_links">Links</string>
     <string name="settings_browser_display">Browser display</string>
     <string name="settings_instagram_display">Instagram layout</string>
     <string name="settings_custom_position">Custom position</string>
-    <string name="settings_floating_hint">Touch and hold the Settings button, then drag it to move it.</string>
+    <string name="settings_floating_hint">Touch and hold Instagram\'s Home button in the bottom bar to open these settings.</string>
     <string name="settings_floating_description">Settings. Touch and hold to move.</string>
     <string name="settings_choose_position">Choose button position</string>
     <string name="settings_today">Today</string>
@@ -96,7 +96,7 @@
     <string name="bookmark_name">Bookmark name</string>
     <string name="pin_bookmark">Add to home screen</string>
     <string name="copy_diagnostics">Copy diagnostics</string>
-    <string name="changelog">Swipe to reply supports more message attachments. Drag the timeline to seek, hold either side of a Reel for 2× playback when enabled, or hold its center for a clean paused view.</string>
+    <string name="changelog">Swipe to reply supports more message attachments. Drag the timeline to seek, and hold anywhere on a Reel — including one shared in a chat — for a clean paused view that resumes on release.</string>
     <string name="focus_extend">Continue for five minutes</string>
     <string name="focus_home">Go to Instagram Home</string>
     <string name="focus_exit">Leave Instagram</string>

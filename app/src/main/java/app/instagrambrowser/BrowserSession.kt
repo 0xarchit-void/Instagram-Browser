@@ -36,7 +36,8 @@ internal class BrowserSession(
     private val playbackChanged: (TextSetting, String) -> Unit,
     private val reelViewed: (String) -> Unit,
     private val reelAutoScrollChanged: (Boolean) -> Unit,
-    private val contextActions: (BrowserPage, Uri?, MediaOptions?, Boolean) -> Unit
+    private val contextActions: (BrowserPage, Uri?, MediaOptions?, Boolean) -> Unit,
+    private val openSettings: () -> Unit = {}
 ) {
     private var webView: WebView? = null
     private var pageScript: ScriptHandler? = null
@@ -51,7 +52,6 @@ internal class BrowserSession(
     private var loadingPage: String? = null
     private var failureUrl: String? = null
     private var lastErrorCategory = "none"
-    private var lastRemembered: String? = null
     private var findSearch = 0
     private var touchPoint: Pair<Float, Float>? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -200,25 +200,14 @@ internal class BrowserSession(
     }
 
     private fun commitPage(view: WebView, url: String) {
-        if (committedPage == url) {
-            rememberPage(url)
-            return
-        }
+        // Document focus gates Instagram's autoplay: synthetic navigation (swipe-tab
+        // clicks, deep links) can leave the WebView unfocused, and IG then pauses every
+        // play. Reclaim touch focus on each commit; a no-op while already focused.
+        if (!view.isFocused) view.requestFocusFromTouch()
+        if (committedPage == url) return
         if (committedPage != null) invalidatePage()
         committedPage = url
-        rememberPage(url)
         pageContext?.let { applyRuntime(view, it) }
-    }
-
-    // Keep the page the reader was last on so the next session opens it instead of a blank
-    // home feed. The WebView keeps its own cache, so the reload is warm.
-    private fun rememberPage(url: String) {
-        if (url.isBlank() || url == lastRemembered) return
-        lastRemembered = url
-        runCatching {
-            container.context.getSharedPreferences(SESSION_STORE, android.content.Context.MODE_PRIVATE)
-                .edit().putString(LAST_PAGE, url).apply()
-        }
     }
 
     val canClearBrowserData get() = runCatching {
@@ -273,8 +262,10 @@ internal class BrowserSession(
         configureSignals(view)
         mediaMenu.attach(view)
         if (link != null || saved == null || view.restoreState(saved) == null) {
-            // A cold start restores the last page, so the reader lands where they left off.
-            load(view, link?.toString() ?: lastPage() ?: SiteRules.HOME)
+            // A fresh launch always lands on Home (deep links still win). Returning from
+            // the background with saved WebView state is preserved by the restore above;
+            // cookies, storage and cache are the WebView profile's and stay untouched.
+            load(view, link?.toString() ?: SiteRules.HOME)
         }
     }
 
@@ -350,10 +341,12 @@ internal class BrowserSession(
                     val enabled = data.opt("enabled") as? Boolean ?: return@addWebMessageListener
                     if (preferences[Option.AUTO_ADVANCE] != enabled) reelAutoScrollChanged(enabled)
                 }
-                "reel-view" -> if (InstagramLinks.isReel(page.uri)) {
+                "reel-view" -> if (InstagramLinks.isReel(page.uri) ||
+                    page.uri.pathSegments.firstOrNull() == "direct" && page.uri.pathSegments.getOrNull(1) == "t") {
                     val open = data.opt("active") as? Boolean ?: return@addWebMessageListener
                     setReelViewOpen(open)
                 }
+                "open-settings" -> openSettings()
                 "reel" -> if (preferences.modifies(Option.REEL_COUNTER)) {
                     data.optString("id").takeIf(reelId::matches)?.let(reelViewed)
                 }
@@ -367,17 +360,23 @@ internal class BrowserSession(
         val route = parts.firstOrNull()
         if (route in accountRoutes) return@buildSet
         val reels = route in setOf("reels", "reel") || parts.getOrNull(1) == "reel"
+        // A conversation is a Reel surface too: a shared Reel opens in a viewer over the thread
+        // with no navigation, so its player assets must already be present at thread load. The
+        // page then detects the opened Reel from the mounted video itself (see video-controls),
+        // never from the URL alone, so nothing is a separate DM-only implementation.
+        val thread = route == "direct" && parts.getOrNull(1) == "t"
+        val reelSurface = reels || thread
         val profile = route != null && InstagramLinks.profileHandle(page.uri) != null
         if (route == null || "feed-scroll.js" in installedAssets) add("feed-scroll.js")
         add("tab-navigation.js")
-        if (reels) {
+        if (reelSurface) {
             add("reels-layout.js")
             add("reels-motion.js")
-            if (InstagramLinks.isReel(page.uri)) add("reel-view.js")
-            if (preferences[Option.ADS]) add("reels-ads.js")
+            add("reel-view.js")
+            if (reels && preferences[Option.ADS]) add("reels-ads.js")
         }
-        if (reels && preferences[Option.REEL_HOLD_MENU] ||
-            route == "direct" && parts.getOrNull(1) == "t" && preferences[Option.MESSAGE_GESTURES]) {
+        if (reelSurface && preferences[Option.REEL_HOLD_MENU] ||
+            thread && preferences[Option.MESSAGE_GESTURES]) {
             add("touch-gestures.js")
         }
         val navOptions = listOf(Option.HIDE_SEARCH, Option.HIDE_EXPLORE, Option.HIDE_REELS, Option.HIDE_MESSAGES,
@@ -386,12 +385,10 @@ internal class BrowserSession(
             add("declutter.js")
         }
         if (preferences[Option.PROMOTIONS] && preferences[Option.DECLUTTER]) add("app-prompt")
-        val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.FAST_HOLD, Option.NO_DOUBLE_LIKE)
-        // A conversation carries shared Reels and other video, so its thread is a player surface.
-        val sharedReels = route == "direct" && parts.getOrNull(1) == "t"
-        val mediaRoute = route == null || reels || sharedReels || route in setOf("p", "tv", "explore") ||
+        val videoOptions = listOf(Option.VIDEO_CONTROLS, Option.NO_DOUBLE_LIKE)
+        val mediaRoute = route == null || reelSurface || route in setOf("p", "tv", "explore") ||
             parts.getOrNull(1) == "p"
-        val usesVideoTools = InstagramLinks.isReel(page.uri) || mediaRoute && videoOptions.any { preferences[it] } ||
+        val usesVideoTools = InstagramLinks.isReel(page.uri) || reelSurface || mediaRoute && videoOptions.any { preferences[it] } ||
             route == null && preferences[Option.NO_AUTOPLAY] ||
             reels && preferences[Option.REEL_COUNTER] ||
             InstagramLinks.isReelPager(page.uri) && preferences[Option.AUTO_ADVANCE] ||
@@ -568,8 +565,8 @@ internal class BrowserSession(
         } else null
         val image = hit.type in setOf(WebView.HitTestResult.IMAGE_TYPE, WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE)
         if (link == null && !image) return false
-        val canHaveSiteGestures = preferences[Option.FAST_HOLD] || InstagramLinks.isReelPager(page.uri) ||
-            page.uri.pathSegments.firstOrNull() == "reel" || page.uri.pathSegments.getOrNull(1) == "reel" ||
+        val canHaveSiteGestures = InstagramLinks.isReelPager(page.uri) ||
+            page.uri.pathSegments.firstOrNull() in setOf("reel", "reels") || page.uri.pathSegments.getOrNull(1) == "reel" ||
             privatePage && page.uri.pathSegments.getOrNull(1) == "t"
         if (canHaveSiteGestures && location != null && view.width > 0 && view.height > 0) {
             val (x, y) = location
@@ -577,7 +574,7 @@ internal class BrowserSession(
             // Consume the press so the WebView does not start text selection or its own context UI
             // while the page tracks the hold. The page decides whether to show its own actions.
             evaluateOnPage(
-                "window.__igBrowserPage?.gestures?.ownedPress($point) || window.__igBrowserPage?.player?.ownsPress($point) || false"
+                "window.__igBrowserPage?.gestures?.ownedPress($point) || window.__igBrowserPage?.player?.ownsPress($point) || window.__igBrowserTabNavigation?.pressOwned($point) || false"
             ) {
                 if (it != "true" && !playerSuspended && pageContext == page && (link != null || image)) {
                     inspectContext(view, page, location, link, privatePage, hit.type)
@@ -658,6 +655,7 @@ internal class BrowserSession(
         foreground = true
         playbackKept = false
         webView?.onResume()
+        webView?.requestFocusFromTouch()
         updatePlayerSuspension()
     }
 
@@ -820,18 +818,7 @@ internal class BrowserSession(
         view.destroy()
     }
 
-    private fun lastPage(): String? {
-        if (lastRemembered != null) return lastRemembered
-        lastRemembered = runCatching {
-            container.context.getSharedPreferences(SESSION_STORE, android.content.Context.MODE_PRIVATE)
-                .getString(LAST_PAGE, null)?.takeIf { it.startsWith("https://") }
-        }.getOrNull()
-        return lastRemembered
-    }
-
     private companion object {
-        const val SESSION_STORE = "browser_session"
-        const val LAST_PAGE = "last_page"
         val accountRoutes = setOf("accounts", "challenge", "checkpoint", "oauth", "web")
         val reelId = Regex("[A-Za-z0-9_-]{5,32}")
         val playbackSettings = listOf(

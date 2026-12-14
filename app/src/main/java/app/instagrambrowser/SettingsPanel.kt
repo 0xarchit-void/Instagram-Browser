@@ -161,17 +161,17 @@ internal class SettingsPanel(
     private fun playback() {
         heading(R.string.settings_video)
         toggle(Option.VIDEO_CONTROLS)
-        toggle(Option.FAST_HOLD)
         toggle(Option.NO_AUTOPLAY)
         toggle(Option.BACKGROUND_VIDEO)
         choice(TextSetting.VIDEO_SPEED, "Default speed", listOf("site" to "Instagram default") +
             listOf("0.5", "0.75", "1", "1.25", "1.5", "1.75", "2").map { it to "${it}×" }, ::customPlayer)
-        choice(TextSetting.VIDEO_SOUND, "Sound", listOf("site" to "Instagram default", "mute" to "Muted", "unmute" to "Unmuted"), ::customPlayer)
+        choice(TextSetting.VIDEO_SOUND, "Play Reels with sound", listOf("site" to "Instagram default", "unmute" to "Sound on", "mute" to "Sound off"), ::customPlayer)
         choice(TextSetting.VIDEO_VOLUME, "Volume", listOf("site" to "Device controls") +
             listOf("0", "25", "50", "75", "100").map { it to "$it% when supported" }, ::customPlayer)
         choice(TextSetting.VIDEO_REPEAT, "Repeat video", listOf("site" to "Instagram default", "loop" to "Loop", "once" to "Play once"), ::customPlayer)
         heading(R.string.settings_reels)
         help(R.string.settings_gesture_hint)
+        toggle(Option.REEL_AUTOPLAY)
         toggle(Option.AUTO_ADVANCE)
         toggle(Option.NO_DOUBLE_LIKE)
         heading(R.string.settings_other_media)
@@ -203,7 +203,7 @@ internal class SettingsPanel(
         heading(R.string.settings_gestures)
         toggle(Option.SWIPE_TABS)
         toggle(Option.MESSAGE_GESTURES)
-        toggle(Option.REEL_HOLD_MENU) { enhanced() && !draft[Option.FAST_HOLD] }
+        toggle(Option.REEL_HOLD_MENU) { enhanced() }
         toggle(Option.PULL_REFRESH)
         toggle(Option.CAROUSEL_DRAG)
         heading(R.string.settings_tabs)
@@ -218,7 +218,6 @@ internal class SettingsPanel(
         heading(R.string.settings_browser_display)
         choice(TextSetting.APPEARANCE, "Browser theme", listOf("system" to "System", "light" to "Light", "dark" to "Dark")) { true }
         choice(TextSetting.TEXT_ZOOM, "Page text size", listOf("75", "90", "100", "110", "125", "150", "175", "200").map { it to "$it%" }) { true }
-        choice(TextSetting.CONTROL_POSITION, "Floating Settings button", floatingPositions, enabled = { true })
         help(R.string.settings_floating_hint)
         heading(R.string.settings_instagram_display)
         choice(TextSetting.DATE_FORMAT, "Post dates", listOf("site" to "Instagram default", "date" to "Date",
@@ -353,10 +352,4 @@ internal class SettingsPanel(
         return if (value.resourceId != 0) context.getColorStateList(value.resourceId).defaultColor else value.data
     }
 
-    companion object {
-        val floatingPositions = listOf(
-            "start" to "Lower start", "end" to "Lower end", "top_start" to "Upper start", "top_end" to "Upper end",
-            "low_start" to "Bottom start", "low_end" to "Bottom end"
-        )
-    }
 }
